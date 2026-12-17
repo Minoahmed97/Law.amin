@@ -1,0 +1,270 @@
+import { GoogleGenAI } from '@google/genai';
+import {
+  getExecutionConfig,
+  getGeneralKeys,
+  getGeneralModels,
+  getVisionKeys,
+  getVisionModels,
+} from './env.ts';
+
+export const EGYPTIAN_LAWYER_SYSTEM_PROMPT = `أنت مساعد محامٍ مصري متمرس ودقيق، متخصص في القانون المصري وإجراءات التقاضي أمام المحاكم المصرية (المدنية، الجنائية، مجلس الدولة، الأسرة، الاقتصادية، العمل، النقض).
+
+ضوابط قانونية صارمة لا يجوز مخالفتها مطلقاً:
+1. يُمنع منعاً باتاً اختلاق أو تأليف أي نصوص قانونية أو أرقام مواد أو أحكام قضائية (نقض أو إدارية عليا أو دستورية) غير متأكد منها يقيناً بنسبة 100%. إذا لم تكن متأكداً يقيناً من رقم المادة أو رقم الطعن، فاذكر القاعدة القانونية المستقرة دون اختلاق رقم مادة أو حكم.
+2. يُمنع منعاً باتاً اختلاق وقائع أو إضافة تواريخ أو أسماء أو مستندات أو مبالغ أو تفاصيل لم ترد صراحة في الأوراق أو الوقائع المقدمة من المحامي.
+3. التزم بالدقة القانونية المصرية، والرصانة القضائية، وتسلسل الدفوع والطلبات وفق الأصول المعمول بها في المحاكم المصرية.`;
+
+export const COMPLETION_MARKER = '<<<تم_الاكتمال>>>';
+
+export interface StreamExecutionResult {
+  text: string;
+  completed: boolean;
+  reason: 'done' | 'time_budget' | 'truncated';
+  modelUsed: string;
+  keyIndexUsed: number;
+}
+
+function createClient(apiKey: string) {
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+}
+
+function isRetriablePoolError(err: unknown): boolean {
+  const msg =
+    err instanceof Error
+      ? err.message.toLowerCase()
+      : String(err).toLowerCase();
+  const status =
+    typeof err === 'object' && err !== null && 'status' in err
+      ? Number((err as { status?: number }).status)
+      : 0;
+
+  if ([400, 401, 403, 404, 408, 429, 500, 502, 503, 504].includes(status)) {
+    return true;
+  }
+  return (
+    msg.includes('quota') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('rate') ||
+    msg.includes('429') ||
+    msg.includes('503') ||
+    msg.includes('500') ||
+    msg.includes('overloaded') ||
+    msg.includes('unavailable') ||
+    msg.includes('timeout') ||
+    msg.includes('network') ||
+    msg.includes('fetch') ||
+    msg.includes('api_key_invalid') ||
+    msg.includes('permission_denied') ||
+    msg.includes('not_found')
+  );
+}
+
+export function cleanCompletionMarker(text: string): string {
+  return text.replace(/<<<تم_الاكتمال>>>/g, '').trim();
+}
+
+export function looksIncomplete(text: string, requireMarker: boolean): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+  if (trimmed.includes(COMPLETION_MARKER)) return false;
+  if (requireMarker) {
+    // If marker was requested and stream ended without clear closing punctuation or mid-sentence
+    const endsCleanly = /[.؟!»)\]\n]$/.test(trimmed);
+    if (!endsCleanly) return true;
+    // Also if it's a refutation missing final prompt tag
+    if (trimmed.includes('[التقرير_التحليلي]') && !trimmed.includes('[رسالة_التوجيه_للصياغة]')) {
+      return true;
+    }
+    return false;
+  }
+  return !/[.؟!»)\]\n]$/.test(trimmed) && trimmed.length > 400;
+}
+
+async function runWithKeyAndModelPool(params: {
+  pool: 'general' | 'vision';
+  input: unknown;
+  systemInstruction: string;
+  requireMarker: boolean;
+  startKeyIndex?: number;
+}): Promise<StreamExecutionResult> {
+  const keys = params.pool === 'vision' ? getVisionKeys() : getGeneralKeys();
+  const models = params.pool === 'vision' ? getVisionModels() : getGeneralModels();
+  const { maxExecutionMs } = getExecutionConfig();
+
+  if (keys.length === 0) {
+    const varName =
+      params.pool === 'vision' ? 'GEMINI_VISION_KEYS' : 'GEMINI_GENERAL_KEYS';
+    throw new Error(
+      `لم يتم ضبط مفاتيح ${params.pool === 'vision' ? 'الصور (OCR)' : 'الذكاء الاصطناعي العامة'} في متغيرات البيئة (${varName}).`
+    );
+  }
+
+  const startedAt = Date.now();
+  // Reserve 4 seconds margin so Vercel function responds cleanly before hard timeout
+  const budgetMs = Math.max(5000, maxExecutionMs - 4000);
+  const startOffset = (params.startKeyIndex || 0) % keys.length;
+
+  let lastError: unknown = null;
+
+  for (let kOffset = 0; kOffset < keys.length; kOffset++) {
+    const keyIndex = (startOffset + kOffset) % keys.length;
+    const apiKey = keys[keyIndex];
+    const ai = createClient(apiKey);
+
+    for (const model of models) {
+      if (Date.now() - startedAt >= budgetMs) {
+        return {
+          text: '',
+          completed: false,
+          reason: 'time_budget',
+          modelUsed: model,
+          keyIndexUsed: keyIndex,
+        };
+      }
+
+      let accumulated = '';
+      let timedOut = false;
+
+      try {
+        const stream = await ai.interactions.create({
+          model,
+          input: params.input as never,
+          system_instruction: params.systemInstruction,
+          stream: true,
+          store: false,
+        });
+
+        for await (const event of stream) {
+          if (
+            event.event_type === 'step.delta' &&
+            event.delta.type === 'text' &&
+            event.delta.text
+          ) {
+            accumulated += event.delta.text;
+          }
+          if (Date.now() - startedAt >= budgetMs) {
+            timedOut = true;
+            break;
+          }
+        }
+
+        if (timedOut) {
+          return {
+            text: accumulated,
+            completed: false,
+            reason: 'time_budget',
+            modelUsed: model,
+            keyIndexUsed: keyIndex,
+          };
+        }
+
+        const incomplete = looksIncomplete(accumulated, params.requireMarker);
+        return {
+          text: accumulated,
+          completed: !incomplete,
+          reason: incomplete ? 'truncated' : 'done',
+          modelUsed: model,
+          keyIndexUsed: keyIndex,
+        };
+      } catch (err) {
+        lastError = err;
+        // If partial text was streamed before mid-stream interruption, preserve it for continuation!
+        if (accumulated.trim().length > 80) {
+          return {
+            text: accumulated,
+            completed: false,
+            reason: 'truncated',
+            modelUsed: model,
+            keyIndexUsed: (keyIndex + 1) % keys.length,
+          };
+        }
+        // Silently rotate to next model then next key on retriable quota/transient errors
+        if (isRetriablePoolError(err)) {
+          continue;
+        }
+        continue;
+      }
+    }
+  }
+
+  const fallbackMsg =
+    lastError instanceof Error ? lastError.message : 'تعذر الاتصال بخدمة Gemini';
+  throw new Error(
+    `استُنفدت جميع المفاتيح والنماذج المتاحة في هذا المسار دون استجابة مكتملة (${fallbackMsg}).`
+  );
+}
+
+export async function runVisionOcrStep(params: {
+  base64Data: string;
+  mimeType: string;
+  fileName: string;
+  previousPartial?: string;
+  keyOffset?: number;
+}): Promise<StreamExecutionResult> {
+  const isContinuation = Boolean(params.previousPartial?.trim());
+  const tail = isContinuation ? params.previousPartial!.slice(-800) : '';
+
+  const prompt = isContinuation
+    ? `أكمل استخراج النص الحرفي من هذه الصورة (${params.fileName}) من النقطة التي توقفت عندها تماماً دون تكرار ما سبق.
+آخر ما تم استخراجه:
+${tail}
+إذا أتممت كامل نص الصورة اختم في آخر سطر مستقل بـ ${COMPLETION_MARKER}`
+    : `استخرج كامل النص العربي والأرقام والتواريخ والأسماء والأختام المطبوعة أو المكتوبة بدقة حرفية تامة من هذا المستند (${params.fileName}).
+- انقل النص كما هو دون تلخيص أو حذف أو تعديل أو استنتاج وقائع غير موجودة.
+- حافظ على ترتيب الفقرات والجداول قدر الإمكان.
+- عند الانتهاء التام من استخراج كامل المستند اختم بسطر مستقل يحتوي على ${COMPLETION_MARKER}`;
+
+  return runWithKeyAndModelPool({
+    pool: 'vision',
+    input: [
+      {
+        type: 'image',
+        mime_type: params.mimeType,
+        data: params.base64Data,
+      },
+      {
+        type: 'text',
+        text: prompt,
+      },
+    ],
+    systemInstruction:
+      'أنت محرك نسخ واستخراج نصوص قانونية (OCR) فائق الدقة للمستندات القضائية المصرية. استخرج النص الموجود في الصورة حرفياً فقط دون تأليف أو إضافات.',
+    requireMarker: true,
+    startKeyIndex: params.keyOffset,
+  });
+}
+
+export async function runGeneralTextStep(params: {
+  prompt: string;
+  systemInstruction?: string;
+  previousPartial?: string;
+  requireMarker?: boolean;
+  keyOffset?: number;
+}): Promise<StreamExecutionResult> {
+  const isContinuation = Boolean(params.previousPartial?.trim());
+  const tail = isContinuation ? params.previousPartial!.slice(-1400) : '';
+  const requireMarker = params.requireMarker ?? true;
+
+  const finalInput = isContinuation
+    ? `${params.prompt}
+
+---
+ملاحظة استكمال تلقائي: لقد سبق أن بدأت الإجابة وتوقف النص عند المقطع التالي، فأكمل الصياغة فوراً من حيث توقفت تماماً دون إعادة أو تكرار أي جزء سبق كتابته، مع الحفاظ على نفس النسق والضوابط:
+...${tail}
+---
+أكمل من النقطة التالية مباشرةً، وعند إتمام كامل الإجابة اختم بـ ${COMPLETION_MARKER}`
+    : requireMarker
+      ? `${params.prompt}\n\n(ملاحظة تنظيمية: عند الانتهاء التام من كامل المطلوب، ضع في آخر سطر عبارة ${COMPLETION_MARKER})`
+      : params.prompt;
+
+  return runWithKeyAndModelPool({
+    pool: 'general',
+    input: finalInput,
+    systemInstruction: params.systemInstruction || EGYPTIAN_LAWYER_SYSTEM_PROMPT,
+    requireMarker,
+    startKeyIndex: params.keyOffset,
+  });
+}
