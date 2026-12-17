@@ -1,0 +1,542 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  CheckCircle2,
+  FileText,
+  Loader2,
+  Scale,
+  Upload,
+} from 'lucide-react';
+import { apiFetch } from '../lib/api';
+import { prepareUploadedFiles } from '../lib/docExtract';
+import type {
+  LegalCase,
+  ServerTask,
+  ServerTaskType,
+  UploadedDocMeta,
+} from '../types';
+import { ResultChat } from './ResultChat';
+import { VoiceMicButton } from './VoiceInputTools';
+
+interface RefutationViewProps {
+  activeCase: LegalCase;
+  tasks: ServerTask[];
+  onUpdateCase: (updater: (prev: LegalCase) => LegalCase) => void;
+  onSendToDrafting: (params: {
+    workType: string;
+    draftingPrompt: string;
+    analysis: string;
+    facts: string;
+    requests: string;
+  }) => void;
+  startTask: (params: {
+    type: ServerTaskType;
+    title: string;
+    caseId?: string;
+    payload: Record<string, unknown>;
+    steps?: Array<{ id: string; label: string; fileId?: string; mimeType?: string }>;
+  }) => Promise<ServerTask>;
+}
+
+export const RefutationView: React.FC<RefutationViewProps> = ({
+  activeCase,
+  tasks,
+  onUpdateCase,
+  onSendToDrafting,
+  startTask,
+}) => {
+  const [uploadingFiles, setUploadingFiles] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState<string | null>(null);
+  const [activeOcrTaskId, setActiveOcrTaskId] = useState<string | null>(null);
+  const [activeRefTaskId, setActiveRefTaskId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const appliedTaskIdsRef = useRef<Set<string>>(new Set());
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Recover any running/completed refutation or OCR task for this case after Refresh
+  const liveOcrTask = tasks.find(
+    (t) =>
+      t.type === 'ocr_batch' &&
+      t.caseId === activeCase.id &&
+      (t.id === activeOcrTaskId ||
+        t.status === 'queued' ||
+        t.status === 'running' ||
+        t.status === 'continuing')
+  );
+
+  const liveRefTask = tasks.find(
+    (t) =>
+      t.type === 'refutation' &&
+      t.caseId === activeCase.id &&
+      (t.id === activeRefTaskId ||
+        t.status === 'queued' ||
+        t.status === 'running' ||
+        t.status === 'continuing')
+  );
+
+  // Sync completed OCR task text into case facts (survives page Refresh!)
+  useEffect(() => {
+    const completedOcr = tasks.find(
+      (t) =>
+        t.type === 'ocr_batch' &&
+        t.caseId === activeCase.id &&
+        t.payload?.target === 'refutation' &&
+        t.status === 'completed' &&
+        !appliedTaskIdsRef.current.has(t.id)
+    );
+    if (!completedOcr) return;
+
+    appliedTaskIdsRef.current.add(completedOcr.id);
+    const extracted = String(completedOcr.result?.extractedText || '').trim();
+    if (!extracted) return;
+
+    const newDocs: UploadedDocMeta[] = completedOcr.steps
+      .filter((s) => s.extractedText)
+      .map((s) => ({
+        id: s.id,
+        name: s.label,
+        kind: 'image',
+        extractedText: s.extractedText || '',
+        createdAt: new Date().toISOString(),
+      }));
+
+    onUpdateCase((prev) => ({
+      ...prev,
+      facts: prev.facts ? `${prev.facts}\n\n${extracted}` : extracted,
+      uploadedFiles: [...prev.uploadedFiles, ...newDocs],
+      history: [
+        ...prev.history,
+        {
+          id: `h_${Date.now()}`,
+          timestamp: new Date().toISOString(),
+          kind: 'ocr',
+          title: 'استخراج نصوص مستندات التفنيد',
+          summarySnippet: `تم استخراج نصوص ${newDocs.length} ملف/صفحة عبر مسار الصور.`,
+        },
+      ],
+    }));
+  }, [tasks, activeCase.id, onUpdateCase]);
+
+  // Sync completed Refutation task result into case (survives page Refresh!)
+  useEffect(() => {
+    const completedRef = tasks.find(
+      (t) =>
+        t.type === 'refutation' &&
+        t.caseId === activeCase.id &&
+        t.status === 'completed' &&
+        !appliedTaskIdsRef.current.has(t.id)
+    );
+    if (!completedRef) return;
+
+    appliedTaskIdsRef.current.add(completedRef.id);
+    const res = completedRef.result || {};
+    const analysis = String(res.analysis || '');
+    const workType = String(res.workType || 'مذكرة دفاع');
+    const draftingPrompt = String(res.draftingPrompt || '');
+
+    onUpdateCase((prev) => ({
+      ...prev,
+      refutationAnalysis: analysis,
+      refutationWorkType: workType,
+      refutationDraftingPrompt: draftingPrompt,
+      history: [
+        ...prev.history,
+        {
+          id: `h_${Date.now()}`,
+          timestamp: new Date().toISOString(),
+          kind: 'refutation',
+          title: `تفنيد قانوني (${workType})`,
+          summarySnippet: analysis.slice(0, 220),
+        },
+      ],
+    }));
+  }, [tasks, activeCase.id, onUpdateCase]);
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+
+    setError(null);
+    setUploadingFiles(true);
+    setUploadStatus('جاري تجهيز الملفات واستخراج نصوص Word / PDF القابلة للقراءة محلياً...');
+
+    try {
+      const prepared = await prepareUploadedFiles(files);
+
+      if (prepared.localExtractedTexts.length > 0) {
+        const localBlock = prepared.localExtractedTexts
+          .map((item) => `--- ${item.name} ---\n${item.text}`)
+          .join('\n\n');
+        const localMetas: UploadedDocMeta[] = prepared.localExtractedTexts.map(
+          (item, i) => ({
+            id: `loc_${Date.now()}_${i}`,
+            name: item.name,
+            kind: item.kind,
+            extractedText: item.text,
+            createdAt: new Date().toISOString(),
+          })
+        );
+
+        onUpdateCase((prev) => ({
+          ...prev,
+          facts: prev.facts ? `${prev.facts}\n\n${localBlock}` : localBlock,
+          uploadedFiles: [...prev.uploadedFiles, ...localMetas],
+        }));
+      }
+
+      if (prepared.visionImages.length > 0) {
+        const steps: Array<{
+          id: string;
+          label: string;
+          fileId: string;
+          mimeType: string;
+        }> = [];
+
+        for (let i = 0; i < prepared.visionImages.length; i++) {
+          const img = prepared.visionImages[i];
+          setUploadStatus(
+            `جاري حفظ الملف ${i + 1} من ${prepared.visionImages.length} على السيرفر...`
+          );
+          const uploaded = await apiFetch<{ file: { id: string } }>('/api/files/upload', {
+            method: 'POST',
+            body: JSON.stringify({
+              name: img.name,
+              mimeType: img.mimeType,
+              kind: img.kind,
+              base64Data: img.base64Data,
+            }),
+          });
+          steps.push({
+            id: `ocr_${Date.now()}_${i}`,
+            label: img.name,
+            fileId: uploaded.file.id,
+            mimeType: img.mimeType,
+          });
+        }
+
+        setUploadStatus(
+          `تم حفظ ${steps.length} صورة/صفحة، وجاري استخراج النصوص بالتتابع عبر مسار الصور...`
+        );
+
+        const taskPromise = startTask({
+          type: 'ocr_batch',
+          title: `استخراج نصوص (${steps.length} صورة/صفحة) — ${activeCase.name}`,
+          caseId: activeCase.id,
+          payload: { target: 'refutation' },
+          steps,
+        });
+        // Capture task id as soon as list updates
+        taskPromise
+          .then((t) => setActiveOcrTaskId(t.id))
+          .catch((err) =>
+            setError(err instanceof Error ? err.message : 'تعذر استخراج النصوص')
+          );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر قراءة الملفات المرفوعة');
+    } finally {
+      setUploadingFiles(false);
+      setUploadStatus(null);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleAnalyze = async () => {
+    if (!activeCase.facts.trim()) {
+      setError('يرجى رفع الأوراق أو إدخال الوقائع أولاً قبل بدء التفنيد.');
+      return;
+    }
+    setError(null);
+    try {
+      const task = await startTask({
+        type: 'refutation',
+        title: `تفنيد القضية: ${activeCase.name}`,
+        caseId: activeCase.id,
+        payload: {
+          facts: activeCase.facts,
+          requests: activeCase.requests,
+          caseSummary: activeCase.summaryReport || '',
+        },
+      });
+      setActiveRefTaskId(task.id);
+      if (task.status === 'failed') {
+        setError(task.error || 'تعذر إتمام التفنيد');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر بدء التفنيد');
+    }
+  };
+
+  const isOcrBusy =
+    uploadingFiles ||
+    (liveOcrTask &&
+      (liveOcrTask.status === 'queued' ||
+        liveOcrTask.status === 'running' ||
+        liveOcrTask.status === 'continuing'));
+
+  const isRefBusy =
+    liveRefTask &&
+    (liveRefTask.status === 'queued' ||
+      liveRefTask.status === 'running' ||
+      liveRefTask.status === 'continuing');
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-[#E2E8F0] pb-4">
+        <div>
+          <h2 className="text-lg font-bold text-[#0F2942]">
+            التفنيد القانوني للقضية
+          </h2>
+          <p className="text-xs text-[#64748B] mt-0.5">
+            الأساس التحليلي · القضية النشطة: {activeCase.name}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept="image/*,.pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            onChange={(e) => void handleFileChange(e)}
+            className="hidden"
+          />
+          <button
+            type="button"
+            disabled={Boolean(isOcrBusy)}
+            onClick={() => fileInputRef.current?.click()}
+            className="min-h-[44px] inline-flex items-center gap-2 rounded-lg border border-[#CBD5E1] bg-white px-4 py-2 text-xs font-semibold text-[#0F2942] hover:bg-[#F1F5F9] disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            {isOcrBusy ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Upload className="w-4 h-4" />
+            )}
+            <span>رفع مستندات (صور · PDF · Word)</span>
+          </button>
+        </div>
+      </div>
+
+      {(uploadStatus || liveOcrTask) && (
+        <div className="rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] p-3.5 text-xs text-[#0F2942] flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            {isOcrBusy ? (
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 text-[#16A34A] shrink-0" />
+            )}
+            <span>
+              {uploadStatus ||
+                (liveOcrTask
+                  ? `معالجة مسار الصور (OCR): خطوة ${
+                      liveOcrTask.steps.filter((s) => s.status === 'completed').length
+                    } من ${liveOcrTask.steps.length} — مستمرة في الخلفية`
+                  : '')}
+            </span>
+          </div>
+          <span className="font-mono-num text-[#64748B]">
+            {liveOcrTask ? `محاولات استكمال: ${liveOcrTask.continuationCount}` : ''}
+          </span>
+        </div>
+      )}
+
+      {activeCase.uploadedFiles.length > 0 && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#64748B]">
+          <span className="font-semibold text-[#334155]">الملفات المستخرجة:</span>
+          {activeCase.uploadedFiles.map((f, idx) => (
+            <span key={f.id} className="inline-flex items-center gap-1">
+              <FileText className="w-3.5 h-3.5 text-[#0F2942]" />
+              <span>{f.name}</span>
+              {idx < activeCase.uploadedFiles.length - 1 && (
+                <span aria-hidden="true">·</span>
+              )}
+            </span>
+          ))}
+        </div>
+      )}
+
+      {/* Main Facts & Requests Split */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <div className="lg:col-span-8 bg-white border border-[#E2E8F0] rounded-xl p-4 sm:p-5">
+          <div className="flex items-center justify-between gap-2 mb-2.5">
+            <label
+              htmlFor="refutation-facts"
+              className="text-sm font-bold text-[#0F172A]"
+            >
+              الوقائع
+            </label>
+            <VoiceMicButton
+              onAppendText={(chunk) =>
+                onUpdateCase((prev) => ({
+                  ...prev,
+                  facts: prev.facts ? `${prev.facts} ${chunk}` : chunk,
+                }))
+              }
+            />
+          </div>
+          <textarea
+            id="refutation-facts"
+            rows={11}
+            value={activeCase.facts}
+            onChange={(e) => {
+              const val = e.target.value;
+              onUpdateCase((prev) => ({ ...prev, facts: val }));
+            }}
+            placeholder="تُجمع هنا النصوص المستخرجة من الصور وملفات PDF وWord، أو يمكنك كتابة وإملاء الوقائع مباشرة..."
+            className="w-full rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-3 text-sm text-[#0F172A] leading-relaxed focus:outline-none focus:border-[#0F2942]"
+          />
+        </div>
+
+        <div className="lg:col-span-4 bg-white border border-[#E2E8F0] rounded-xl p-4 sm:p-5 flex flex-col justify-between gap-4">
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-2.5">
+              <label
+                htmlFor="refutation-requests"
+                className="text-sm font-bold text-[#0F172A]"
+              >
+                الطلبات
+              </label>
+              <VoiceMicButton
+                onAppendText={(chunk) =>
+                  onUpdateCase((prev) => ({
+                    ...prev,
+                    requests: prev.requests ? `${prev.requests} ${chunk}` : chunk,
+                  }))
+                }
+              />
+            </div>
+            <textarea
+              id="refutation-requests"
+              rows={8}
+              value={activeCase.requests}
+              onChange={(e) => {
+                const val = e.target.value;
+                onUpdateCase((prev) => ({ ...prev, requests: val }));
+              }}
+              placeholder="اكتب ما تريده من الطلبات، أو اتركها فارغة ليحدد النظام ما يلزم قانوناً..."
+              className="w-full rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-3 text-sm text-[#0F172A] leading-relaxed focus:outline-none focus:border-[#0F2942]"
+            />
+          </div>
+
+          <button
+            type="button"
+            disabled={Boolean(isRefBusy || isOcrBusy)}
+            onClick={() => void handleAnalyze()}
+            className="w-full min-h-[48px] rounded-lg bg-[#0F2942] text-white text-sm font-semibold hover:bg-[#173A5E] disabled:opacity-50 transition-colors inline-flex items-center justify-center gap-2 cursor-pointer"
+          >
+            {isRefBusy ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Scale className="w-4 h-4" />
+            )}
+            <span>{isRefBusy ? 'جاري التفنيد والاستكمال...' : 'بدء التفنيد القانوني'}</span>
+          </button>
+        </div>
+      </div>
+
+      {isRefBusy && liveRefTask?.partialText && (
+        <div className="bg-white border border-[#CBD5E1] rounded-xl p-4 sm:p-5">
+          <div className="flex items-center justify-between text-xs text-[#64748B] mb-2">
+            <span>جاري التحليل في الخلفية وحفظ التقدم تلقائياً...</span>
+            <span className="font-mono-num">
+              دفعة رقم {liveRefTask.continuationCount + 1}
+            </span>
+          </div>
+          <div className="text-sm text-[#334155] whitespace-pre-wrap leading-relaxed max-h-[260px] overflow-y-auto">
+            {liveRefTask.partialText}
+          </div>
+        </div>
+      )}
+
+      {error && (
+        <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-xs text-[#B91C1C]">
+          {error}
+        </div>
+      )}
+
+      {/* Refutation Result + Ready Prompt + Direct Send to Drafting */}
+      {activeCase.refutationAnalysis && (
+        <div className="bg-white border border-[#E2E8F0] rounded-xl p-5 sm:p-6 space-y-5">
+          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 pb-4 border-b border-[#E2E8F0]">
+            <div>
+              <div className="text-xs text-[#64748B]">
+                العمل القانوني المحدد تلقائياً · جاهز للإرسال إلى الصياغة
+              </div>
+              <h3 className="text-base font-bold text-[#0F2942] mt-1">
+                {activeCase.refutationWorkType || 'مذكرة دفاع'}
+              </h3>
+            </div>
+
+            <button
+              type="button"
+              onClick={() =>
+                onSendToDrafting({
+                  workType: activeCase.refutationWorkType || 'مذكرة دفاع',
+                  draftingPrompt: activeCase.refutationDraftingPrompt,
+                  analysis: activeCase.refutationAnalysis,
+                  facts: activeCase.facts,
+                  requests: activeCase.requests,
+                })
+              }
+              className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-lg bg-[#9A7B2C] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#826622] transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <span>إرسال إلى واجهة الصياغة القانونية</span>
+              <ArrowLeft className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div>
+            <h4 className="text-xs font-bold text-[#475569] mb-2">
+              التقرير التحليلي والتفنيد والثغرات القانونية
+            </h4>
+            <div className="font-legal text-[17px] text-[#0F172A] leading-loose whitespace-pre-wrap bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg p-4 sm:p-5">
+              {activeCase.refutationAnalysis}
+            </div>
+          </div>
+
+          <div>
+            <h4 className="text-xs font-bold text-[#475569] mb-2">
+              رسالة التوجيه المجهزة للصياغة القانونية
+            </h4>
+            <textarea
+              rows={4}
+              value={activeCase.refutationDraftingPrompt}
+              onChange={(e) => {
+                const val = e.target.value;
+                onUpdateCase((prev) => ({ ...prev, refutationDraftingPrompt: val }));
+              }}
+              className="w-full rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-2.5 text-sm text-[#0F172A] leading-relaxed focus:outline-none focus:border-[#0F2942]"
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Interactive 3-function Chat after result */}
+      {activeCase.refutationAnalysis && (
+        <ResultChat
+          contextType="refutation"
+          currentResult={activeCase.refutationAnalysis}
+          facts={activeCase.facts}
+          caseId={activeCase.id}
+          startTask={startTask}
+          onApplyEditedResult={(updatedText, editSummary) => {
+            onUpdateCase((prev) => ({
+              ...prev,
+              refutationAnalysis: updatedText,
+              history: [
+                ...prev.history,
+                {
+                  id: `h_${Date.now()}`,
+                  timestamp: new Date().toISOString(),
+                  kind: 'chat_edit',
+                  title: 'تعديل نتيجة التفنيد عبر الشات',
+                  summarySnippet: editSummary,
+                },
+              ],
+            }));
+          }}
+        />
+      )}
+    </div>
+  );
+};
