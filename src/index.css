@@ -1,0 +1,20 @@
+@import "tailwindcss";
+
+@layer base {
+  html { font-family: "Cairo", system-ui, -apple-system, sans-serif; direction: rtl; }
+  .font-legal { font-family: "Amiri", "Noto Naskh Arabic", serif; }
+  .font-mono-num { font-family: "IBM Plex Mono", monospace; font-variant-numeric: tabular-nums; }
+}
+
+.a4-lined-surface {
+  background-image: linear-gradient(to bottom, transparent calc(100% - 1px), #cbd5e1 1px);
+  background-size: 100% 30px;
+  line-height: 30px;
+}
+
+@media print {
+  @page { size: A4 portrait; margin: 12mm; }
+  body { background: #ffffff !important; }
+  .no-print { display: none !important; }
+  .print-only-sheet { box-shadow: none !important; border: none !important; margin: 0 !important; width: 100% !important; max-width: none !important; transform: none !important; }
+}
