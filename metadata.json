@@ -1,0 +1,6 @@
+{
+  "name": "أمين — المساعد القانوني للمحامي المصري",
+  "description": "تطبيق ويب متجاوب وقابل للتثبيت على الموبايل (PWA) مخصص للمحامي المصري للتفنيد والصياغة القانونية وإدارة القضايا ومحرر المستندات محلياً بالكامل.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
