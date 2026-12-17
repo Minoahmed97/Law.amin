@@ -28,7 +28,10 @@ export async function sendPushToAll(payload: {
   for (const sub of subs) {
     try {
       await webpush.sendNotification(
-        { endpoint: sub.endpoint, keys: sub.keys },
+        {
+          endpoint: sub.endpoint,
+          keys: sub.keys,
+        },
         JSON.stringify(payload)
       );
       sent++;
@@ -37,7 +40,9 @@ export async function sendPushToAll(payload: {
         typeof err === 'object' && err !== null && 'statusCode' in err
           ? Number((err as { statusCode?: number }).statusCode)
           : 0;
-      if (statusCode === 404 || statusCode === 410) removePushSubscription(sub.endpoint);
+      if (statusCode === 404 || statusCode === 410) {
+        removePushSubscription(sub.endpoint);
+      }
     }
   }
   return { sent, configured: true };
