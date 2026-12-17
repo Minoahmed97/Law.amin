@@ -1,0 +1,152 @@
+import mammoth from 'mammoth';
+import * as pdfjsLib from 'pdfjs-dist';
+
+// Use bundled worker via Vite URL import
+pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
+  'pdfjs-dist/build/pdf.worker.min.mjs',
+  import.meta.url
+).toString();
+
+export interface PreparedDocumentResult {
+  localExtractedTexts: Array<{ name: string; text: string; kind: 'word' | 'pdf_text' }>;
+  visionImages: Array<{ name: string; mimeType: string; base64Data: string; kind: 'image' | 'pdf_page' }>;
+}
+
+export async function extractWordTextLocally(file: File): Promise<string> {
+  const arrayBuffer = await file.arrayBuffer();
+  const result = await mammoth.extractRawText({ arrayBuffer });
+  return result.value.trim();
+}
+
+async function compressImageFileToBase64(file: File): Promise<{
+  mimeType: string;
+  base64Data: string;
+}> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 2000;
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          const ratio = Math.min(maxDim / width, maxDim / height);
+          width = Math.round(width * ratio);
+          height = Math.round(height * ratio);
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('تعذر تجهيز الصورة'));
+          return;
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+        resolve({
+          mimeType: 'image/jpeg',
+          base64Data: dataUrl.split(',')[1] || '',
+        });
+      };
+      img.onerror = () => reject(new Error(`تعذر قراءة الصورة: ${file.name}`));
+      img.src = String(reader.result || '');
+    };
+    reader.onerror = () => reject(new Error(`تعذر فتح الملف: ${file.name}`));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function processPdfFile(file: File): Promise<{
+  textPages: Array<{ name: string; text: string }>;
+  imagePages: Array<{ name: string; mimeType: string; base64Data: string }>;
+}> {
+  const buffer = await file.arrayBuffer();
+  const pdf = await pdfjsLib.getDocument({ data: buffer }).promise;
+  const textPages: Array<{ name: string; text: string }> = [];
+  const imagePages: Array<{ name: string; mimeType: string; base64Data: string }> = [];
+
+  for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+    const page = await pdf.getPage(pageNum);
+    const textContent = await page.getTextContent();
+    const extracted = textContent.items
+      .map((item) => ('str' in item ? item.str : ''))
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    // If page has meaningful selectable text (>= 40 non-space chars), use direct text extraction
+    if (extracted.replace(/\s/g, '').length >= 40) {
+      textPages.push({
+        name: `${file.name} (صفحة ${pageNum})`,
+        text: extracted,
+      });
+    } else {
+      // Scanned/image-only PDF page -> render to JPEG for Vision OCR pipeline
+      const viewport = page.getViewport({ scale: 1.8 });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(viewport.width);
+      canvas.height = Math.round(viewport.height);
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+        imagePages.push({
+          name: `${file.name} (صفحة ${pageNum})`,
+          mimeType: 'image/jpeg',
+          base64Data: dataUrl.split(',')[1] || '',
+        });
+      }
+    }
+  }
+
+  return { textPages, imagePages };
+}
+
+export async function prepareUploadedFiles(files: FileList | File[]): Promise<PreparedDocumentResult> {
+  const list = Array.from(files);
+  const localExtractedTexts: PreparedDocumentResult['localExtractedTexts'] = [];
+  const visionImages: PreparedDocumentResult['visionImages'] = [];
+
+  for (const file of list) {
+    const lowerName = file.name.toLowerCase();
+    if (lowerName.endsWith('.docx') || file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
+      const text = await extractWordTextLocally(file);
+      if (text) {
+        localExtractedTexts.push({ name: file.name, text, kind: 'word' });
+      }
+    } else if (lowerName.endsWith('.pdf') || file.type === 'application/pdf') {
+      const pdfRes = await processPdfFile(file);
+      for (const tp of pdfRes.textPages) {
+        localExtractedTexts.push({ name: tp.name, text: tp.text, kind: 'pdf_text' });
+      }
+      for (const ip of pdfRes.imagePages) {
+        visionImages.push({
+          name: ip.name,
+          mimeType: ip.mimeType,
+          base64Data: ip.base64Data,
+          kind: 'pdf_page',
+        });
+      }
+    } else if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp)$/i.test(lowerName)) {
+      const compressed = await compressImageFileToBase64(file);
+      visionImages.push({
+        name: file.name,
+        mimeType: compressed.mimeType,
+        base64Data: compressed.base64Data,
+        kind: 'image',
+      });
+    } else if (lowerName.endsWith('.txt')) {
+      const text = (await file.text()).trim();
+      if (text) {
+        localExtractedTexts.push({ name: file.name, text, kind: 'word' });
+      }
+    }
+  }
+
+  return { localExtractedTexts, visionImages };
+}
