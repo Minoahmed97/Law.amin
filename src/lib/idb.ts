@@ -1,0 +1,165 @@
+import type {
+  EditorDocumentState,
+  LegalCase,
+  ServerTask,
+  VaultProfile,
+  VaultSample,
+} from '../types';
+
+const DB_NAME = 'amin_lawyer_local_db';
+const DB_VERSION = 1;
+
+const STORES = {
+  CASES: 'cases',
+  VAULT: 'vault_samples',
+  SETTINGS: 'local_settings',
+  TASKS: 'cached_tasks',
+} as const;
+
+function openDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORES.CASES)) {
+        db.createObjectStore(STORES.CASES, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORES.VAULT)) {
+        db.createObjectStore(STORES.VAULT, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORES.SETTINGS)) {
+        db.createObjectStore(STORES.SETTINGS, { keyPath: 'key' });
+      }
+      if (!db.objectStoreNames.contains(STORES.TASKS)) {
+        db.createObjectStore(STORES.TASKS, { keyPath: 'id' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function getAllFromStore<T>(storeName: string): Promise<T[]> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readonly');
+    const store = tx.objectStore(storeName);
+    const req = store.getAll();
+    req.onsuccess = () => resolve((req.result as T[]) || []);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function putInStore<T>(storeName: string, value: T): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readwrite');
+    const store = tx.objectStore(storeName);
+    const req = store.put(value);
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function deleteFromStore(storeName: string, key: string): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readwrite');
+    const store = tx.objectStore(storeName);
+    const req = store.delete(key);
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function getSetting<T>(key: string): Promise<T | null> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORES.SETTINGS, 'readonly');
+    const req = tx.objectStore(STORES.SETTINGS).get(key);
+    req.onsuccess = () => {
+      const row = req.result as { key: string; value: T } | undefined;
+      resolve(row ? row.value : null);
+    };
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function setSetting<T>(key: string, value: T): Promise<void> {
+  await putInStore(STORES.SETTINGS, { key, value });
+}
+
+// Cases CRUD
+export async function listLocalCases(): Promise<LegalCase[]> {
+  const items = await getAllFromStore<LegalCase>(STORES.CASES);
+  return items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+export async function saveLocalCase(legalCase: LegalCase): Promise<void> {
+  await putInStore(STORES.CASES, legalCase);
+}
+
+export async function deleteLocalCase(id: string): Promise<void> {
+  await deleteFromStore(STORES.CASES, id);
+}
+
+// Vault Samples & Templates CRUD
+export async function listVaultSamples(): Promise<VaultSample[]> {
+  const items = await getAllFromStore<VaultSample>(STORES.VAULT);
+  return items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+export async function saveVaultSample(sample: VaultSample): Promise<void> {
+  await putInStore(STORES.VAULT, sample);
+}
+
+export async function deleteVaultSample(id: string): Promise<void> {
+  await deleteFromStore(STORES.VAULT, id);
+}
+
+// Style profile & Active Editor / Workspace Persistence
+export async function getVaultStyleProfile(): Promise<VaultProfile | null> {
+  return getSetting<VaultProfile>('vault_style_profile');
+}
+
+export async function saveVaultStyleProfile(profile: VaultProfile): Promise<void> {
+  await setSetting('vault_style_profile', profile);
+}
+
+export async function getSavedEditorState(): Promise<EditorDocumentState | null> {
+  return getSetting<EditorDocumentState>('editor_document_state');
+}
+
+export async function saveEditorState(state: EditorDocumentState): Promise<void> {
+  await setSetting('editor_document_state', state);
+}
+
+export async function getActiveCaseId(): Promise<string | null> {
+  return getSetting<string>('active_case_id');
+}
+
+export async function setActiveCaseId(id: string | null): Promise<void> {
+  await setSetting('active_case_id', id);
+}
+
+export async function getWorkspaceDraftState(): Promise<Record<string, unknown> | null> {
+  return getSetting<Record<string, unknown>>('workspace_draft_state');
+}
+
+export async function saveWorkspaceDraftState(state: Record<string, unknown>): Promise<void> {
+  await setSetting('workspace_draft_state', state);
+}
+
+// Local Tasks Cache (survives Refresh & serverless cold starts)
+export async function listLocalTasks(): Promise<ServerTask[]> {
+  const items = await getAllFromStore<ServerTask>(STORES.TASKS);
+  return items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+export async function saveLocalTask(task: ServerTask): Promise<void> {
+  await putInStore(STORES.TASKS, task);
+}
+
+export async function deleteLocalTask(id: string): Promise<void> {
+  await deleteFromStore(STORES.TASKS, id);
+}
