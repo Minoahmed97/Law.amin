@@ -7,8 +7,8 @@ const DEFAULT_MODELS = ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flas
 
 function sanitizeGeminiKey(raw: string): string {
   let clean = raw
-    .replace(/^\\uFEFF/, '')
-    .replace(/[\\u200B-\\u200D\\u2060]/g, '')
+    .replace(/^\uFEFF/, '')
+    .replace(/[\u200B-\u200D\u2060]/g, '')
     .trim();
 
   if (
@@ -24,7 +24,7 @@ function sanitizeGeminiKey(raw: string): string {
 function parseKeyList(raw: string | undefined): string[] {
   if (!raw) return [];
   return raw
-    .split(/[\\s,;]+/)
+    .split(/[\s,;]+/)
     .map(sanitizeGeminiKey)
     .filter((k) => k.length > 0);
 }
