@@ -145,7 +145,7 @@ export function groupOcrStepResults(steps: Array<{
   id: string; label: string; status: string; extractedText?: string;
   documentId?: string; documentName?: string; localFileId?: string; documentKind?: 'image' | 'pdf';
   pageNumber?: number; mimeType?: string;
-}>): Array<{ id: string; name: string; kind: 'image' | 'pdf'; text: string; pageCount: number }> {
+}>): Array<{ id: string; name: string; kind: 'image' | 'pdf'; text: string; pageCount: number; localFileId?: string }> {
   const groups = new Map<string, {
     id: string; name: string; kind: 'image' | 'pdf'; localFileId?: string;
     pages: Array<{ pageNumber: number; text: string }>; texts: string[];
