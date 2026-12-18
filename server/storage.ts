@@ -54,6 +54,7 @@ export interface ServerTask {
   updatedAt: string;
   workflowRunId?: string;
   workflowHookToken?: string;
+  pushSubscriptionAttached?: boolean;
 }
 
 export interface AdminClaimRecord {
