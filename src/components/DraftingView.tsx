@@ -17,6 +17,7 @@ import type {
   VaultProfile,
 } from '../types';
 import { ResultChat } from './ResultChat';
+import { LegalOutputAudit } from './LegalOutputAudit';
 import { VoiceMicButton } from './VoiceInputTools';
 
 const SUGGESTED_WORK_TYPES = [
