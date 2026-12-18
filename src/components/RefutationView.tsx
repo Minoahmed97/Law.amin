@@ -220,6 +220,7 @@ export const RefutationView: React.FC<RefutationViewProps> = ({
           id: string;
           label: string;
           fileId?: string;
+          localFileId?: string;
           mimeType?: string;
           documentId?: string;
           documentName?: string;
