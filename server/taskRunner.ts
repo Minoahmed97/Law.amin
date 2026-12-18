@@ -55,7 +55,7 @@ export function cancelServerTask(taskId: string): ServerTask | null {
 }
 
 function buildOcrDocuments(steps: TaskStepItem[]): Array<{
-  id: string; name: string; kind: 'image' | 'pdf'; text: string; pageCount: number;
+  id: string; name: string; kind: 'image' | 'pdf'; text: string; pageCount: number; localFileId?: string;
 }> {
   const grouped = new Map<string, {
     id: string; name: string; kind: 'image' | 'pdf'; localFileId?: string;
