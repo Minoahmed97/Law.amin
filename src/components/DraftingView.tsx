@@ -7,6 +7,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { saveLocalDocumentFiles } from '../lib/idb';
 import { groupLocalExtractedTexts, groupOcrStepResults, prepareUploadedFiles } from '../lib/docExtract';
 import type {
   DraftingPath,
@@ -183,6 +184,8 @@ export const DraftingView: React.FC<DraftingViewProps> = ({
     setUploadStatus('جاري استخراج النصوص من الملفات المرفوعة...');
 
     try {
+      // Persist every original file on this device before extraction or network transfer.
+      await saveLocalDocumentFiles(activeCase.id, files);
       const prepared = await prepareUploadedFiles(files);
       const visionDocumentIds = new Set(prepared.visionImages.map((image) => image.documentId));
       const localDocuments = groupLocalExtractedTexts(prepared.localExtractedTexts, visionDocumentIds);
