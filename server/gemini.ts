@@ -84,6 +84,27 @@ export function looksIncomplete(text: string, requireMarker: boolean): boolean {
   return !/[.؟!»)\]\n]$/.test(trimmed) && trimmed.length > 400;
 }
 
+const rotationKeyCooldown = { general: new Map<string, number>(), vision: new Map<string, number>() };
+const rotationPairCooldown = { general: new Map<string, number>(), vision: new Map<string, number>() };
+const rotationInvalidKeys = { general: new Set<string>(), vision: new Set<string>() };
+const rotationNextIndex = { general: 0, vision: 0 };
+
+function isRotationCooling(map: Map<string, number>, id: string): boolean {
+  const until = map.get(id) || 0;
+  if (until <= Date.now()) { if (until) map.delete(id); return false; }
+  return true;
+}
+
+function getRotationErrorKind(err: unknown): 'quota' | 'invalid' | 'temporary' | 'other' {
+  const e = err as any;
+  const status = Number(e?.status ?? e?.statusCode ?? e?.response?.status ?? e?.error?.status ?? 0);
+  const message = String(e?.message ?? e?.error?.message ?? err ?? '').toLowerCase();
+  const code = String(e?.code ?? e?.error?.code ?? '').toLowerCase();
+  if (status === 401 || /api key not valid|invalid api key|api_key_invalid|key.{0,20}(invalid|revoked|deleted)/.test(message)) return 'invalid';
+  if (code.includes('resource_exhausted') || message.includes('resource_exhausted') || /quota.{0,100}(exceed|exhaust)|(?:exceed|exhaust).{0,100}quota|current quota|daily quota/.test(message)) return 'quota';
+  if ([408, 429, 503, 504].includes(status) || /timeout|timed out|aborted|high demand|service unavailable|temporarily unavailable|network|fetch failed|connection|socket|econn|overloaded/.test(message)) return 'temporary';
+  return 'other';
+}
 async function runWithKeyAndModelPool(params: {
   pool: 'general' | 'vision';
   input: unknown;
@@ -107,7 +128,8 @@ async function runWithKeyAndModelPool(params: {
   const startedAt = Date.now();
   // Reserve 4 seconds margin so Vercel function responds cleanly before hard timeout
   const budgetMs = Math.max(5000, maxExecutionMs - 4000);
-  const startOffset = (params.startKeyIndex || 0) % keys.length;
+  const startOffset = Number.isInteger(params.startKeyIndex) ? (Number(params.startKeyIndex) % keys.length) : (rotationNextIndex[params.pool] % keys.length);
+  rotationNextIndex[params.pool] = (startOffset + 1) % keys.length;
 
   let lastError: unknown = null;
 
@@ -134,6 +156,7 @@ async function runWithKeyAndModelPool(params: {
       let firstTextLogged = false;
       const requestStartedAt = Date.now();
       const requestTag = `${params.pool}:${keyIndex + 1}:${model}`;
+      if (isRotationCooling(rotationPairCooldown[params.pool], `${apiKey}:${model}`)) continue;
 
       console.info('[GEMINI_REQUEST_START]', {
         requestTag,
@@ -240,42 +263,51 @@ async function runWithKeyAndModelPool(params: {
             keyIndexUsed: keyIndex,
           };
         }
-        if (isQuotaExhausted(err)) {
+        const failureKind = getRotationErrorKind(err);
+        if (failureKind === 'quota') {
           quotaExhaustedForKey = true;
-          console.warn('[GEMINI_KEY_QUOTA_EXHAUSTED]', {
-            pool: params.pool,
-            keyNumber: keyIndex + 1,
-            model,
-            message: String(errorValue?.message || err).slice(0, 240),
-          });
-          break; // The only condition that permits moving to another API key.
+          rotationKeyCooldown[params.pool].set(apiKey, Date.now() + 60_000);
+          console.warn('[GEMINI_KEY_QUOTA_EXHAUSTED]', { pool: params.pool, keyNumber: keyIndex + 1, model });
+          break;
         }
-
-        // For timeout, network, 5xx, overload, auth, or model errors, stay on
-        // this same key and try its next configured model.
-        console.warn('[GEMINI_SAME_KEY_NEXT_MODEL]', {
+        if (failureKind === 'invalid') {
+          rotationInvalidKeys[params.pool].add(apiKey);
+          rotationKeyCooldown[params.pool].set(apiKey, Number.MAX_SAFE_INTEGER);
+          console.warn('[GEMINI_KEY_INVALID]', { pool: params.pool, keyNumber: keyIndex + 1, model });
+          break;
+        }
+        if (failureKind === 'temporary') {
+          const status = Number(errorValue?.status || (err as any)?.statusCode || 0);
+          const message = String(errorValue?.message || err || '').toLowerCase();
+          const cooldownMs = status === 503 || /high demand|service unavailable/.test(message) ? 30_000
+            : status === 504 || /timeout|timed out|network|connection|socket|econn|fetch failed/.test(message) ? 12_000
+            : 15_000;
+          rotationPairCooldown[params.pool].set(`${apiKey}:${model}`, Date.now() + cooldownMs);
+        }
+        console.warn('[GEMINI_ROTATION_NEXT_ATTEMPT]', {
           pool: params.pool,
           keyNumber: keyIndex + 1,
           failedModel: model,
-          reason: 'error_is_not_explicit_quota_exhaustion',
+          failureKind,
+          nextAction: 'try_next_model_or_key',
         });
         continue;
       }
     }
 
     if (!quotaExhaustedForKey) {
-      const fallbackMsg =
-        lastError instanceof Error ? lastError.message : 'تعذر الاتصال بالنماذج المضبوطة على المفتاح الحالي';
-      throw new Error(
-        `تعذر استخدام نماذج المفتاح رقم ${keyIndex + 1}. لم يرد من Google نفاد حصة صريح، لذلك لم يتم الانتقال إلى مفتاح آخر. السبب: ${fallbackMsg}`
-      );
+      console.info('[GEMINI_KEY_ROTATION_CONTINUE]', {
+        pool: params.pool,
+        keyNumber: keyIndex + 1,
+        reason: 'no_success_on_current_key_try_next_key',
+      });
     }
   }
 
   const fallbackMsg =
-    lastError instanceof Error ? lastError.message : 'نفدت الحصة المعلنة لجميع المفاتيح المتاحة';
+    lastError instanceof Error ? lastError.message : 'تعذر الاتصال بجميع المفاتيح والنماذج المتاحة حالياً.';
   throw new Error(
-    `أعلنت Google نفاد الحصة للمفاتيح التي جرت تجربتها في هذا المسار (${fallbackMsg}).`
+    `فشلت محاولات Gemini على جميع المفاتيح المتاحة. السبب الأخير: ${fallbackMsg}`
   );
 }
 
