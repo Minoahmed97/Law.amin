@@ -27,7 +27,12 @@ export interface StreamExecutionResult {
 function createClient(apiKey: string) {
   return new GoogleGenAI({
     apiKey,
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    // Bound every upstream request so a stalled Google response cannot consume
+    // the entire Vercel function lifetime.
+    httpOptions: {
+      headers: { 'User-Agent': 'amin-legal-assistant' },
+      timeout: 15000,
+    },
   });
 }
 
@@ -127,14 +132,35 @@ async function runWithKeyAndModelPool(params: {
 
       let accumulated = '';
       let timedOut = false;
+      let firstTextLogged = false;
+      const requestStartedAt = Date.now();
+      const requestTag = `${params.pool}:${keyIndex + 1}:${model}`;
+
+      console.info('[GEMINI_REQUEST_START]', {
+        requestTag,
+        pool: params.pool,
+        keyNumber: keyIndex + 1,
+        model,
+        inputKind: params.pool === 'vision' ? 'image+text' : 'text',
+        inputBytes: params.pool === 'vision'
+          ? String((params.input as Array<{ data?: string }>)[0]?.data || '').length
+          : String(params.input || '').length,
+        at: new Date().toISOString(),
+      });
 
       try {
         const stream = await ai.interactions.create({
           model,
           input: params.input as never,
           system_instruction: params.systemInstruction,
+          generation_config: { thinking_level: 'low' },
           stream: true,
           store: false,
+        });
+
+        console.info('[GEMINI_STREAM_OPEN]', {
+          requestTag,
+          elapsedMs: Date.now() - requestStartedAt,
         });
 
         for await (const event of stream) {
@@ -144,6 +170,13 @@ async function runWithKeyAndModelPool(params: {
             event.delta.text
           ) {
             accumulated += event.delta.text;
+            if (!firstTextLogged) {
+              firstTextLogged = true;
+              console.info('[GEMINI_FIRST_TEXT]', {
+                requestTag,
+                elapsedMs: Date.now() - requestStartedAt,
+              });
+            }
           }
           if (Date.now() - startedAt >= budgetMs) {
             timedOut = true;
@@ -152,6 +185,11 @@ async function runWithKeyAndModelPool(params: {
         }
 
         if (timedOut) {
+          console.warn('[GEMINI_BUDGET_EXHAUSTED]', {
+            requestTag,
+            elapsedMs: Date.now() - requestStartedAt,
+            outputChars: accumulated.length,
+          });
           return {
             text: accumulated,
             completed: false,
@@ -162,6 +200,12 @@ async function runWithKeyAndModelPool(params: {
         }
 
         const incomplete = looksIncomplete(accumulated, params.requireMarker);
+        console.info('[GEMINI_REQUEST_COMPLETE]', {
+          requestTag,
+          elapsedMs: Date.now() - requestStartedAt,
+          outputChars: accumulated.length,
+          completed: !incomplete,
+        });
         return {
           text: accumulated,
           completed: !incomplete,
@@ -171,7 +215,18 @@ async function runWithKeyAndModelPool(params: {
         };
       } catch (err) {
         lastError = err;
-        // If partial text was streamed before mid-stream interruption, preserve it for continuation!
+        const errorValue = err as { status?: number; code?: string; message?: string };
+        console.error('[GEMINI_REQUEST_ERROR]', {
+          requestTag,
+          elapsedMs: Date.now() - requestStartedAt,
+          status: errorValue?.status || null,
+          code: errorValue?.code || null,
+          message: String(errorValue?.message || err || 'Unknown Gemini error')
+            .replace(/AIza[\\w-]{20,}/g, '[REDACTED]')
+            .slice(0, 300),
+          outputChars: accumulated.length,
+        });
+        // If partial text was streamed before mid-stream interruption, preserve it for continuation.
         if (accumulated.trim().length > 80) {
           return {
             text: accumulated,
@@ -181,7 +236,7 @@ async function runWithKeyAndModelPool(params: {
             keyIndexUsed: (keyIndex + 1) % keys.length,
           };
         }
-        // Silently rotate to next model then next key on retriable quota/transient errors
+        // Move to the next model/key only after recording the exact provider failure.
         if (isRetriablePoolError(err)) {
           continue;
         }
@@ -318,6 +373,7 @@ async function testGeminiRequest(
       ai.interactions.create({
         model,
         input: input as never,
+        generation_config: { thinking_level: 'low' },
         store: false,
       }),
       new Promise<never>((_, reject) => {
