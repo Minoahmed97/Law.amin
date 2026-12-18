@@ -26,6 +26,10 @@ export interface TaskStepItem {
   label: string;
   fileId?: string;
   mimeType?: string;
+  documentId?: string;
+  documentName?: string;
+  documentKind?: 'image' | 'pdf';
+  pageNumber?: number;
   status: 'pending' | 'running' | 'completed' | 'failed';
   extractedText?: string;
   error?: string;
