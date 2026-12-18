@@ -1,4 +1,3 @@
-
 import { useCallback, useEffect, useState } from 'react';
 import { apiFetch } from '../lib/api';
 
@@ -47,6 +46,7 @@ export function useNotifications(vapidPublicKey: string | null, vapidEnabled: bo
       return false;
     }
 
+    // Also subscribe to Web Push via Service Worker if VAPID keys are configured on Vercel
     if (vapidEnabled && vapidPublicKey && 'serviceWorker' in navigator && 'PushManager' in window) {
       try {
         const reg = await navigator.serviceWorker.ready;
