@@ -401,7 +401,7 @@ export function useBackgroundTasks(
     }
     const task = {
       ...sourceTask,
-      status: 'cancelled',
+      status: 'cancelled' as const,
       workflowRunId: current?.workflowRunId || sourceTask.workflowRunId,
       workflowHookToken: current?.workflowHookToken || sourceTask.workflowHookToken,
     };
