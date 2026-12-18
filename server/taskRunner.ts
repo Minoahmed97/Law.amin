@@ -536,7 +536,9 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
         previousPartial: task.partialText,
         requireMarker: true,
         keyOffset: task.continuationCount,
-      });
+        abortSignal: controller.signal,
+      });      assertTaskNotCancelled(taskId);
+
       task.partialText = smartMergeContinuation(task.partialText, res.text);
       if (!res.completed) {
         if (task.continuationCount < maxAutoContinuations) {
@@ -568,7 +570,9 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
         previousPartial: task.partialText,
         requireMarker: true,
         keyOffset: task.continuationCount,
-      });
+        abortSignal: controller.signal,
+      });      assertTaskNotCancelled(taskId);
+
       task.partialText = smartMergeContinuation(task.partialText, res.text);
       if (!res.completed) {
         if (task.continuationCount < maxAutoContinuations) {
@@ -600,7 +604,9 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
         previousPartial: task.partialText,
         requireMarker: true,
         keyOffset: task.continuationCount,
-      });
+        abortSignal: controller.signal,
+      });      assertTaskNotCancelled(taskId);
+
       task.partialText = smartMergeContinuation(task.partialText, res.text);
       if (!res.completed) {
         if (task.continuationCount < maxAutoContinuations) {
