@@ -1,0 +1,23 @@
+name: Preview branch verification
+
+on:
+  push:
+    branches:
+      - amin-background-persistence-ui
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - name: Install dependencies
+        run: npm install
+      - name: TypeScript check
+        run: npm run lint
+      - name: Vite and Nitro build
+        run: npm run build
