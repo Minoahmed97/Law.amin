@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { groupLocalExtractedTexts, groupOcrStepResults, prepareUploadedFiles } from '../lib/docExtract';
+import { saveLocalDocumentFiles } from '../lib/idb';
 import type {
   LegalCase,
   ServerTask,
@@ -185,6 +186,8 @@ export const RefutationView: React.FC<RefutationViewProps> = ({
     setUploadStatus('جاري تجهيز الملفات واستخراج نصوص Word / PDF القابلة للقراءة محلياً...');
 
     try {
+      // Persist every original file on this device before extraction or network transfer.
+      await saveLocalDocumentFiles(activeCase.id, files);
       const prepared = await prepareUploadedFiles(files);
       const visionDocumentIds = new Set(prepared.visionImages.map((image) => image.documentId));
       const localDocuments = groupLocalExtractedTexts(prepared.localExtractedTexts, visionDocumentIds);
