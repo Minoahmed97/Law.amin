@@ -4,6 +4,10 @@ import {
   type TaskStepInputData,
 } from '../server/taskRunner.ts';
 import type { ServerTask } from '../server/storage.ts';
+import {
+  sendPushToSubscription,
+  type PushSubscriptionPayload,
+} from '../server/push.ts';
 
 interface OcrWorkflowInput extends TaskStepInputData {
   taskId: string;
@@ -38,6 +42,23 @@ async function executeAndPublish(
   return updated;
 }
 
+async function notifyTaskCompletion(
+  task: ServerTask,
+  subscription?: PushSubscriptionPayload,
+): Promise<void> {
+  'use step';
+  if (!subscription) return;
+  const completed = task.status === 'completed';
+  await sendPushToSubscription(subscription, {
+    title: completed ? 'أمين — اكتملت المهمة' : 'أمين — تعذر إكمال المهمة',
+    body: completed
+      ? task.title
+      : task.error || task.title,
+    url: `/?task=${encodeURIComponent(task.id)}`,
+    taskId: task.id,
+  });
+}
+
 /**
  * Each Gemini call is an independent durable step. OCR image bytes arrive
  * through a durable hook one document/page at a time; original files remain
@@ -46,6 +67,7 @@ async function executeAndPublish(
 export async function runAminTaskWorkflow(
   initialTask: ServerTask,
   hookToken?: string,
+  pushSubscription?: PushSubscriptionPayload,
 ): Promise<ServerTask> {
   'use workflow';
 
@@ -56,6 +78,7 @@ export async function runAminTaskWorkflow(
     while (!isTerminal(task.status)) {
       task = await executeAndPublish(task);
     }
+    await notifyTaskCompletion(task, pushSubscription);
     return task;
   }
 
@@ -67,6 +90,7 @@ export async function runAminTaskWorkflow(
     while (!isTerminal(task.status)) {
       task = await executeAndPublish(task);
     }
+    await notifyTaskCompletion(task, pushSubscription);
     return task;
   }
 
@@ -128,5 +152,6 @@ export async function runAminTaskWorkflow(
     task = await executeAndPublish(task);
   }
 
+  await notifyTaskCompletion(task, pushSubscription);
   return task;
 }
