@@ -9,10 +9,6 @@ on:
     branches:
       - amin-background-persistence-ui
 
-concurrency:
-  group: amin-preview-verify-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   verify:
     runs-on: ubuntu-latest
