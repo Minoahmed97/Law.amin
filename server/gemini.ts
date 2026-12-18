@@ -312,16 +312,24 @@ async function testGeminiRequest(
         },
       ];
 
-  await Promise.race([
-    ai.interactions.create({
-      model,
-      input: input as never,
-      store: false,
-    }),
-    new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error('انتهت مهلة اختبار الاتصال بعد 10 ثوانٍ')), 10000)
-    ),
-  ]);
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      ai.interactions.create({
+        model,
+        input: input as never,
+        store: false,
+      }),
+      new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(
+          () => reject(new Error('انتهت مهلة اختبار الاتصال بعد 10 ثوانٍ')),
+          10000
+        );
+      }),
+    ]);
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
+  }
 }
 
 export async function runGeminiConnectionDiagnostics(): Promise<GeminiDiagnosticResult[]> {
