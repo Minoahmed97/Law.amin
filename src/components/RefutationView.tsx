@@ -189,7 +189,7 @@ export const RefutationView: React.FC<RefutationViewProps> = ({
     try {
       // Persist every original file on this device before extraction or network transfer.
       const savedLocalFiles = await saveLocalDocumentFiles(activeCase.id, files);
-      const prepared = await prepareUploadedFiles(files, savedLocalFiles.map((item) => item.id));
+      const prepared = await prepareUploadedFiles(files, savedLocalFiles.map((item) => item.id), { includeVisionData: false });
       const visionDocumentIds = new Set(prepared.visionImages.map((image) => image.documentId));
       const localDocuments = groupLocalExtractedTexts(prepared.localExtractedTexts, visionDocumentIds);
 
@@ -216,7 +216,6 @@ export const RefutationView: React.FC<RefutationViewProps> = ({
       }
 
       if (prepared.visionImages.length > 0) {
-        const stepInputs: Array<{ stepId: string; base64Data: string; mimeType: string }> = [];
         const steps: Array<{
           id: string;
           label: string;
@@ -254,11 +253,6 @@ export const RefutationView: React.FC<RefutationViewProps> = ({
             documentKind: img.documentKind,
             pageNumber: img.pageNumber,
           });
-          stepInputs.push({
-            stepId,
-            base64Data: img.base64Data,
-            mimeType: img.mimeType,
-          });
           setUploadStatus(
             `تم حفظ الأصل محلياً وتجهيز صفحة ${i + 1} من ${prepared.visionImages.length} لإرسالها إلى سير المعالجة...`
           );
@@ -274,7 +268,6 @@ export const RefutationView: React.FC<RefutationViewProps> = ({
           caseId: activeCase.id,
           payload: { target: 'refutation' },
           steps,
-          stepInputs,
         });
         // Capture task id as soon as list updates
         taskPromise
