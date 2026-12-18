@@ -2,6 +2,7 @@ import express from 'express';
 import crypto from 'node:crypto';
 import { getRun, resumeHook, start } from 'workflow/api';
 import { runAminTaskWorkflow } from '../workflows/amin-task.ts';
+import type { PushSubscriptionPayload } from './push.ts';
 import cookieParser from 'cookie-parser';
 import {
   claimFirstRunAdmin,
@@ -413,6 +414,21 @@ export function createApp() {
     }
 
     const task = createServerTask({ type, title, caseId, payload, steps });
+    const rawPushSubscription = req.body?.pushSubscription;
+    const pushSubscription: PushSubscriptionPayload | undefined =
+      rawPushSubscription &&
+      typeof rawPushSubscription.endpoint === 'string' &&
+      rawPushSubscription.endpoint.startsWith('https://') &&
+      typeof rawPushSubscription.keys?.p256dh === 'string' &&
+      typeof rawPushSubscription.keys?.auth === 'string'
+        ? {
+            endpoint: rawPushSubscription.endpoint,
+            keys: {
+              p256dh: rawPushSubscription.keys.p256dh,
+              auth: rawPushSubscription.keys.auth,
+            },
+          }
+        : undefined;
     const pendingOcrSteps = type === 'ocr_batch'
       ? task.steps.filter((step) => step.status === 'pending')
       : [];
@@ -426,7 +442,7 @@ export function createApp() {
     }
 
     try {
-      const run = await start(runAminTaskWorkflow, [task, hookToken]);
+      const run = await start(runAminTaskWorkflow, [task, hookToken, pushSubscription]);
       task.workflowRunId = run.runId;
       saveTask(task);
       res.json({ task });
