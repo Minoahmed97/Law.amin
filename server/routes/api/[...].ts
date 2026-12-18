@@ -8,15 +8,24 @@ const expressApp = createApp();
  * runtime and Workflow SDK endpoints.
  */
 export default defineEventHandler((event) => {
-  const req = event.node.req;
-  const res = event.node.res;
+  const node = event.node;
+  if (!node?.req || !node.res) {
+    throw new Error('Nitro Node request/response context is unavailable');
+  }
+  const req = node.req;
+  const res = node.res;
+  const dispatchExpress = expressApp as unknown as (
+    request: typeof req,
+    response: typeof res,
+    next: (error?: Error) => void,
+  ) => void;
 
   return new Promise<void>((resolve, reject) => {
     const finish = () => resolve();
     res.once('finish', finish);
     res.once('close', finish);
 
-    expressApp.handle(req, res, (error?: Error) => {
+    dispatchExpress(req, res, (error?: Error) => {
       if (error) {
         res.off('finish', finish);
         res.off('close', finish);
