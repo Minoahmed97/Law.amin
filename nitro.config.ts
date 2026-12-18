@@ -1,0 +1,9 @@
+import { defineConfig } from 'nitro';
+
+export default defineConfig({
+  serverDir: './server',
+  preset: 'vercel',
+  vercel: {
+    entryFormat: 'node',
+  },
+});
