@@ -29,7 +29,6 @@ self.addEventListener('push', (event) => {
     dir: 'rtl',
     lang: 'ar',
     silent: false,
-    vibrate: [180, 80, 180],
     tag: data.taskId || 'amin-task',
     data: { url: data.url || '/' },
   };
