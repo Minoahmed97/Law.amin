@@ -341,15 +341,27 @@ export function createApp() {
     const taskId = String(req.params.id || '');
     const hookToken = String(req.body?.hookToken || '');
     const stepId = String(req.body?.stepId || '');
-    const base64Data = String(req.body?.base64Data || '');
+    const chunkData = String(req.body?.chunkData || '');
     const mimeType = String(req.body?.mimeType || 'image/jpeg');
+    const chunkIndex = Number(req.body?.chunkIndex);
+    const chunkCount = Number(req.body?.chunkCount);
 
-    if (!hookToken.startsWith(`amin-ocr-${taskId}-`) || !stepId || !base64Data) {
-      res.status(400).json({ error: 'بيانات استكمال OCR غير مكتملة أو غير صالحة' });
+    if (
+      !hookToken.startsWith(`amin-ocr-${taskId}-`) ||
+      !stepId ||
+      !chunkData ||
+      !Number.isInteger(chunkIndex) ||
+      !Number.isInteger(chunkCount) ||
+      chunkCount < 1 ||
+      chunkCount > 100 ||
+      chunkIndex < 0 ||
+      chunkIndex >= chunkCount
+    ) {
+      res.status(400).json({ error: 'بيانات جزء OCR غير مكتملة أو غير صالحة' });
       return;
     }
-    if (base64Data.length > 4_000_000) {
-      res.status(413).json({ error: 'حجم صفحة OCR أكبر من حد الإرسال الآمن؛ أعد تجهيز الملف بحجم أصغر' });
+    if (chunkData.length > 3_000_000) {
+      res.status(413).json({ error: 'حجم جزء صفحة OCR أكبر من حد الإرسال الآمن' });
       return;
     }
 
@@ -359,10 +371,12 @@ export function createApp() {
         const resumed = await resumeHook(hookToken, {
           taskId,
           stepId,
-          base64Data,
+          chunkIndex,
+          chunkCount,
+          chunkData,
           mimeType,
         });
-        res.json({ ok: true, runId: resumed.runId });
+        res.json({ ok: true, runId: resumed.runId, chunkIndex });
         return;
       } catch (error) {
         lastError = error;
@@ -373,7 +387,7 @@ export function createApp() {
     }
 
     res.status(404).json({
-      error: lastError instanceof Error ? lastError.message : 'تعذر استكمال مهمة OCR',
+      error: lastError instanceof Error ? lastError.message : 'تعذر استكمال جزء OCR',
     });
   });
 
