@@ -3,7 +3,6 @@ import path from 'path';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import { createApp } from './server/app.ts';
-import { kickBackgroundWorker } from './server/taskRunner.ts';
 
 async function startServer() {
   const app = createApp();
@@ -30,8 +29,6 @@ async function startServer() {
 
   httpServer.listen(port, '0.0.0.0', () => {
     console.log(`Amin server running on http://0.0.0.0:${port}`);
-    // Resume any pending local background tasks after restart
-    kickBackgroundWorker();
   });
 }
 
