@@ -48,7 +48,7 @@ interface DraftingViewProps {
     caseId?: string;
     payload: Record<string, unknown>;
     steps?: Array<{
-      id: string; label: string; fileId?: string; mimeType?: string;
+      id: string; label: string; fileId?: string; localFileId?: string; mimeType?: string;
       documentId?: string; documentName?: string; documentKind?: 'image' | 'pdf';
       pageNumber?: number; initialText?: string;
     }>;
@@ -113,7 +113,7 @@ export const DraftingView: React.FC<DraftingViewProps> = ({
     if (!completedOcr) return;
     appliedTaskIdsRef.current.add(completedOcr.id);
     const resultDocuments = Array.isArray(completedOcr.result?.documents)
-      ? completedOcr.result.documents as Array<{ id: string; name: string; kind: 'image' | 'pdf'; text: string }>
+      ? completedOcr.result.documents as Array<{ id: string; name: string; kind: 'image' | 'pdf'; text: string; localFileId?: string }>
       : groupOcrStepResults(completedOcr.steps);
     const newDocs: UploadedDocMeta[] = resultDocuments
       .filter((document) => document.text?.trim())
@@ -185,8 +185,8 @@ export const DraftingView: React.FC<DraftingViewProps> = ({
 
     try {
       // Persist every original file on this device before extraction or network transfer.
-      await saveLocalDocumentFiles(activeCase.id, files);
-      const prepared = await prepareUploadedFiles(files);
+      const savedLocalFiles = await saveLocalDocumentFiles(activeCase.id, files);
+      const prepared = await prepareUploadedFiles(files, savedLocalFiles.map((item) => item.id));
       const visionDocumentIds = new Set(prepared.visionImages.map((image) => image.documentId));
       const localDocuments = groupLocalExtractedTexts(prepared.localExtractedTexts, visionDocumentIds);
       if (localDocuments.length > 0) {
@@ -195,6 +195,7 @@ export const DraftingView: React.FC<DraftingViewProps> = ({
           name: document.name,
           kind: document.kind,
           extractedText: document.text,
+          localFileId: document.localFileId,
           createdAt: new Date().toISOString(),
         }));
         onUpdateCase((prev) => {
@@ -228,6 +229,7 @@ export const DraftingView: React.FC<DraftingViewProps> = ({
             label: item.name,
             documentId: item.documentId,
             documentName: item.documentName,
+            localFileId: item.localFileId,
             documentKind: 'pdf' as const,
             pageNumber: item.pageNumber,
             initialText: item.text,
@@ -251,6 +253,7 @@ export const DraftingView: React.FC<DraftingViewProps> = ({
             id: `docr_${Date.now()}_${i}`,
             label: img.name,
             fileId: uploaded.file.id,
+            localFileId: img.localFileId,
             mimeType: img.mimeType,
             documentId: img.documentId,
             documentName: img.documentName,
