@@ -187,7 +187,7 @@ export const DraftingView: React.FC<DraftingViewProps> = ({
     try {
       // Persist every original file on this device before extraction or network transfer.
       const savedLocalFiles = await saveLocalDocumentFiles(activeCase.id, files);
-      const prepared = await prepareUploadedFiles(files, savedLocalFiles.map((item) => item.id));
+      const prepared = await prepareUploadedFiles(files, savedLocalFiles.map((item) => item.id), { includeVisionData: false });
       const visionDocumentIds = new Set(prepared.visionImages.map((image) => image.documentId));
       const localDocuments = groupLocalExtractedTexts(prepared.localExtractedTexts, visionDocumentIds);
       if (localDocuments.length > 0) {
@@ -213,7 +213,6 @@ export const DraftingView: React.FC<DraftingViewProps> = ({
       }
 
       if (prepared.visionImages.length > 0) {
-        const stepInputs: Array<{ stepId: string; base64Data: string; mimeType: string }> = [];
         const steps: Array<{
           id: string;
           label: string;
@@ -251,11 +250,6 @@ export const DraftingView: React.FC<DraftingViewProps> = ({
             documentKind: img.documentKind,
             pageNumber: img.pageNumber,
           });
-          stepInputs.push({
-            stepId,
-            base64Data: img.base64Data,
-            mimeType: img.mimeType,
-          });
           setUploadStatus(
             `تم حفظ الأصل محلياً وتجهيز صفحة ${i + 1} من ${prepared.visionImages.length} لإرسالها إلى سير المعالجة...`
           );
@@ -266,7 +260,6 @@ export const DraftingView: React.FC<DraftingViewProps> = ({
           caseId: activeCase.id,
           payload: { target: 'drafting' },
           steps,
-          stepInputs,
         }).catch((err) =>
           setError(err instanceof Error ? err.message : 'تعذر استخراج النصوص')
         );
