@@ -35,6 +35,7 @@ function mergeWorkflowSnapshot(current: ServerTask, snapshot: ServerTask): Serve
 export function useBackgroundTasks(
   authenticated: boolean,
   onNotifyComplete: (title: string, body: string) => Promise<void>,
+  vapidEnabled = false,
 ) {
   const [tasks, setTasks] = useState<ServerTask[]>([]);
   const notifiedIdsRef = useRef<Set<string>>(new Set());
@@ -257,10 +258,10 @@ export function useBackgroundTasks(
         ? await driveWorkflowTask(current)
         : await driveLegacyTask(current);
 
-      if (current.status === 'completed' && !notifiedIdsRef.current.has(current.id)) {
+      if (current.status === 'completed' && !current.pushSubscriptionAttached && !notifiedIdsRef.current.has(current.id)) {
         notifiedIdsRef.current.add(current.id);
         await onNotifyRef.current('أمين — اكتملت المهمة', current.title);
-      } else if (current.status === 'failed' && !notifiedIdsRef.current.has(current.id)) {
+      } else if (current.status === 'failed' && !current.pushSubscriptionAttached && !notifiedIdsRef.current.has(current.id)) {
         notifiedIdsRef.current.add(current.id);
         await onNotifyRef.current('أمين — تعذر إكمال المهمة', current.error || current.title);
       }
@@ -310,7 +311,7 @@ export function useBackgroundTasks(
       | { endpoint: string; keys: { p256dh: string; auth: string } }
       | undefined;
     try {
-      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      if (vapidEnabled && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
         const registration = await navigator.serviceWorker.ready;
         const subscription = await registration.pushManager.getSubscription();
         const json = subscription?.toJSON();
