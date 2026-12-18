@@ -58,7 +58,7 @@ function buildOcrDocuments(steps: TaskStepItem[]): Array<{
   id: string; name: string; kind: 'image' | 'pdf'; text: string; pageCount: number;
 }> {
   const grouped = new Map<string, {
-    id: string; name: string; kind: 'image' | 'pdf';
+    id: string; name: string; kind: 'image' | 'pdf'; localFileId?: string;
     pages: Array<{ pageNumber: number; text: string }>;
     texts: string[];
   }>();
@@ -68,7 +68,7 @@ function buildOcrDocuments(steps: TaskStepItem[]): Array<{
     const id = step.documentId || step.id;
     const name = step.documentName || step.label;
     const kind = step.documentKind || (step.mimeType === 'application/pdf' ? 'pdf' : 'image');
-    const group = grouped.get(id) || { id, name, kind, pages: [], texts: [] };
+    const group = grouped.get(id) || { id, name, kind, localFileId: step.localFileId, pages: [], texts: [] };
     if (typeof step.pageNumber === 'number' && step.pageNumber > 0) {
       group.pages.push({ pageNumber: step.pageNumber, text });
     } else {
@@ -86,6 +86,7 @@ function buildOcrDocuments(steps: TaskStepItem[]): Array<{
       kind: group.kind,
       text,
       pageCount: orderedPages.length || group.texts.length,
+      localFileId: group.localFileId,
     };
   });
 }
@@ -349,7 +350,7 @@ export function createServerTask(params: {
   caseId?: string;
   payload: Record<string, unknown>;
   steps?: Array<{
-    id: string; label: string; fileId?: string; mimeType?: string;
+    id: string; label: string; fileId?: string; localFileId?: string; mimeType?: string;
     documentId?: string; documentName?: string; documentKind?: 'image' | 'pdf';
     pageNumber?: number; initialText?: string;
   }>;
