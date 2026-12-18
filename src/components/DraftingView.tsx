@@ -51,7 +51,6 @@ interface DraftingViewProps {
       documentId?: string; documentName?: string; documentKind?: 'image' | 'pdf';
       pageNumber?: number; initialText?: string;
     }>;
-    stepInputs?: Array<{ stepId: string; base64Data: string; mimeType: string }>;
   }) => Promise<ServerTask>;
 }
 
