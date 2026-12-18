@@ -252,6 +252,7 @@ export const DraftingView: React.FC<DraftingViewProps> = ({
           setUploadStatus(
             `تم حفظ الأصل محلياً وتجهيز صفحة ${i + 1} من ${prepared.visionImages.length} لإرسالها إلى سير المعالجة...`
           );
+          img.base64Data = '';
         }
         void startTask({
           type: 'ocr_batch',
