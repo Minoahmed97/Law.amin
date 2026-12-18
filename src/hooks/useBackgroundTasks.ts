@@ -348,7 +348,7 @@ export function useBackgroundTasks(
       | { endpoint: string; keys: { p256dh: string; auth: string } }
       | undefined;
     try {
-      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      if (vapidEnabled && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
         const registration = await navigator.serviceWorker.ready;
         const subscription = await registration.pushManager.getSubscription();
         const json = subscription?.toJSON();
