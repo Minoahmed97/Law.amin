@@ -136,6 +136,10 @@ async function runWithKeyAndModelPool(params: {
   for (let kOffset = 0; kOffset < keys.length; kOffset++) {
     const keyIndex = (startOffset + kOffset) % keys.length;
     const apiKey = keys[keyIndex];
+    if (rotationInvalidKeys[params.pool].has(apiKey) || isRotationCooling(rotationKeyCooldown[params.pool], apiKey)) {
+      console.info('[GEMINI_KEY_COOLDOWN_SKIP]', { pool: params.pool, keyNumber: keyIndex + 1 });
+      continue;
+    }
     const ai = createClient(apiKey);
 
     let quotaExhaustedForKey = false;
