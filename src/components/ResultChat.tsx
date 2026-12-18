@@ -59,32 +59,6 @@ export const ResultChat: React.FC<ResultChatProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (loadedStorageKey === storageKey) return;
-    let restored: ChatMessage[] = [];
-    try {
-      const saved = window.localStorage.getItem(storageKey);
-      const parsed = saved ? JSON.parse(saved) : [];
-      if (Array.isArray(parsed)) {
-        restored = parsed.filter((message: any) =>
-          message && (message.role === 'user' || message.role === 'assistant') &&
-          typeof message.text === 'string' && typeof message.id === 'string'
-        );
-      }
-    } catch {}
-    setMessages(restored);
-    setLoadedStorageKey(storageKey);
-  }, [loadedStorageKey, storageKey]);
-
-  useEffect(() => {
-    if (loadedStorageKey !== storageKey) return;
-    try {
-      window.localStorage.setItem(storageKey, JSON.stringify(messages));
-    } catch (storageError) {
-      console.warn('تعذر حفظ سجل الشات القانوني محلياً:', storageError);
-    }
-  }, [loadedStorageKey, messages, storageKey]);
-
   if (!currentResult.trim()) return null;
 
   const modeHints: Record<'edit' | 'qa' | 'extract', string> = {
