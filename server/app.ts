@@ -324,7 +324,7 @@ export function createApp() {
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
-          res.write(`${JSON.stringify(value)}\\n`);
+          res.write(`${JSON.stringify(value)}\n`);
         }
         if (!res.writableEnded) res.end();
       } catch (error) {
