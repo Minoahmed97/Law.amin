@@ -22,7 +22,14 @@
       ]
     },
     "allowImportingTsExtensions": true,
-    "noEmit": true
+    "noEmit": true,
+    "plugins": [
+      {
+        "name": "workflow"
+      }
+    ]
   },
-  "exclude": ["dist"]
+  "exclude": [
+    "dist"
+  ]
 }
