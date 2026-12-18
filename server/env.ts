@@ -2,9 +2,8 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
-// Stable Gemini models currently supported by the Gemini Developer API.
-// Prefer Gemini 4 Hydrogen, then fall back to Gemini 3.8 Flash and 3.5 Flash-Lite.
-const DEFAULT_MODELS = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'];
+// Use only the Flash models confirmed by the project owner.
+const DEFAULT_MODELS = ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash'];
 
 function parseKeyList(raw: string | undefined): string[] {
   if (!raw) return [];
