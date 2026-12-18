@@ -15,6 +15,7 @@ export interface TaskStepItem {
   id: string;
   label: string;
   fileId?: string;
+  localFileId?: string;
   mimeType?: string;
   documentId?: string;
   documentName?: string;
