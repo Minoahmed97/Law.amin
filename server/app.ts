@@ -45,6 +45,26 @@ export function createApp() {
   const app = express();
   app.set('trust proxy', 1);
 
+  // Vercel maps the single api/index.ts function to /api. Rewrite wildcard
+  // requests back into their original Express route before route matching.
+  app.use((req, _res, next) => {
+    try {
+      const requestUrl = new URL(req.url || '/', 'http://localhost');
+      const forwardedPath = requestUrl.searchParams.get('__route');
+      if (forwardedPath) {
+        requestUrl.searchParams.delete('__route');
+        const safePath = forwardedPath
+          .split('/')
+          .filter((segment) => segment && segment !== '.' && segment !== '..')
+          .join('/');
+        req.url = `/api/${safePath}${requestUrl.search}`;
+      }
+    } catch {
+      // Leave malformed forwarded paths unchanged; normal route handling rejects them.
+    }
+    next();
+  });
+
   app.use(cookieParser());
   app.use(express.json({ limit: '15mb' }));
 
