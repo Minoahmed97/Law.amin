@@ -15,6 +15,46 @@ interface WorkflowStepInput {
   mimeType: string;
 }
 
+const OCR_INPUT_CHUNK_SIZE = 3_000_000;
+
+async function submitWorkflowOcrInput(
+  task: ServerTask,
+  input: WorkflowStepInput,
+): Promise<void> {
+  if (!task.workflowHookToken) {
+    throw new Error('لم يستلم التطبيق رمز استكمال مهمة OCR من الخادم');
+  }
+  if (!input.base64Data) {
+    throw new Error('بيانات صفحة OCR فارغة');
+  }
+
+  const chunkCount = Math.ceil(input.base64Data.length / OCR_INPUT_CHUNK_SIZE);
+  if (chunkCount > 100) {
+    throw new Error('حجم صفحة OCR يتجاوز الحد المسموح به لمعالجة الصفحة الواحدة');
+  }
+
+  for (let chunkIndex = 0; chunkIndex < chunkCount; chunkIndex += 1) {
+    const chunkData = input.base64Data.slice(
+      chunkIndex * OCR_INPUT_CHUNK_SIZE,
+      (chunkIndex + 1) * OCR_INPUT_CHUNK_SIZE,
+    );
+    await apiFetch<{ ok: boolean; runId: string; chunkIndex: number }>(
+      `/api/tasks/${task.id}/input`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          hookToken: task.workflowHookToken,
+          stepId: input.stepId,
+          chunkIndex,
+          chunkCount,
+          chunkData,
+          mimeType: input.mimeType,
+        }),
+      },
+    );
+  }
+}
+
 function isTerminal(task: ServerTask): boolean {
   return task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled';
 }
@@ -136,14 +176,10 @@ export function useBackgroundTasks(
         throw new Error(`تعذر إعادة تجهيز صفحة OCR من الملف «${asset.name}».`);
       }
 
-      await apiFetch<{ ok: boolean; runId: string }>(`/api/tasks/${current.id}/input`, {
-        method: 'POST',
-        body: JSON.stringify({
-          hookToken: current.workflowHookToken,
-          stepId: step.id,
-          base64Data: image.base64Data,
-          mimeType: image.mimeType,
-        }),
+      await submitWorkflowOcrInput(current, {
+        stepId: step.id,
+        base64Data: image.base64Data,
+        mimeType: image.mimeType,
       });
 
       current = {
@@ -337,18 +373,7 @@ export function useBackgroundTasks(
       await updateTaskLocally(task);
 
       for (const input of stepInputs) {
-        if (!task.workflowHookToken) {
-          throw new Error('لم يستلم التطبيق رمز استكمال مهمة OCR من الخادم');
-        }
-        await apiFetch<{ ok: boolean; runId: string }>(`/api/tasks/${task.id}/input`, {
-          method: 'POST',
-          body: JSON.stringify({
-            hookToken: task.workflowHookToken,
-            stepId: input.stepId,
-            base64Data: input.base64Data,
-            mimeType: input.mimeType,
-          }),
-        });
+        await submitWorkflowOcrInput(task, input);
         task = {
           ...task,
           steps: task.steps.map((step) =>
