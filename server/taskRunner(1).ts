@@ -1,0 +1,632 @@
+import crypto from 'crypto';
+import {
+  getExecutionConfig,
+} from './env.ts';
+import {
+  COMPLETION_MARKER,
+  EGYPTIAN_LAWYER_SYSTEM_PROMPT,
+  cleanCompletionMarker,
+  runGeneralTextStep,
+  runVisionOcrStep,
+} from './gemini.ts';
+import { sendPushToAll } from './push.ts';
+import {
+  getTaskById,
+  getUploadedFile,
+  listTasks,
+  saveTask,
+  type ServerTask,
+  type ServerTaskType,
+  type TaskStepItem,
+} from './storage.ts';
+
+function smartMergeContinuation(existing: string, nextChunk: string): string {
+  const cleanExisting = existing.replace(COMPLETION_MARKER, '');
+  const cleanNext = nextChunk;
+  if (!cleanExisting) return cleanNext;
+
+  // Avoid duplicate overlap at seam if model repeated last few words
+  const maxOverlap = Math.min(180, cleanExisting.length, cleanNext.length);
+  for (let len = maxOverlap; len >= 20; len--) {
+    const suffix = cleanExisting.slice(-len);
+    if (cleanNext.startsWith(suffix)) {
+      return cleanExisting + cleanNext.slice(len);
+    }
+  }
+  return cleanExisting + cleanNext;
+}
+
+function parseRefutationSections(rawText: string): {
+  analysis: string;
+  workType: string;
+  draftingPrompt: string;
+} {
+  const cleaned = cleanCompletionMarker(rawText);
+  const analysisMatch = cleaned.match(
+    /\[التقرير_التحليلي\]([\s\S]*?)(?=\[نوع_العمل_القانوني\]|\[رسالة_التوجيه_للصياغة\]|$)/
+  );
+  const workTypeMatch = cleaned.match(
+    /\[نوع_العمل_القانوني\]([\s\S]*?)(?=\[رسالة_التوجيه_للصياغة\]|$)/
+  );
+  const promptMatch = cleaned.match(/\[رسالة_التوجيه_للصياغة\]([\s\S]*?)$/);
+
+  const analysis = analysisMatch ? analysisMatch[1].trim() : cleaned;
+  const workType = workTypeMatch
+    ? workTypeMatch[1].replace(/\n+/g, ' ').trim()
+    : 'مذكرة دفاع';
+  const draftingPrompt = promptMatch
+    ? promptMatch[1].trim()
+    : `صياغة ${workType} بناءً على الوقائع والطلبات ونتائج التفنيد المعتمدة.`;
+
+  return { analysis, workType, draftingPrompt };
+}
+
+function buildRefutationPrompt(payload: Record<string, unknown>): string {
+  const facts = String(payload.facts || '');
+  const requests = String(payload.requests || '');
+  const caseSummary = String(payload.caseSummary || '');
+
+  return `قم بإعداد تفنيد قانوني تحليلي شامل ومتقن وفقاً للقانون المصري وأحكام القضاء المصري المستقرة.
+
+${caseSummary ? `ملخص ما سبق في ملف القضية المتداولة (للبناء عليه دون تضخم):\n${caseSummary}\n\n` : ''}الوقائع والمستندات المستخرجة:
+${facts}
+
+طلبات المحامي:
+${requests || 'لم يحدد المحامي طلبات مخصصة؛ استخلص الطلبات القانونية اللازمة والمحققة لمصلحة الموكل من واقع الأوراق.'}
+
+المطلوب إخراجه بدقة وتنظيم وبنفس العناوين المحددة أدناه:
+[التقرير_التحليلي]
+اكتب التفنيد القانوني الشامل متضمناً:
+1. التكييف القانوني السليم للواقعة والاختصاص القضائي.
+2. الثغرات القانونية والإجرائية والموضوعية في موقف الخصم أو أوراق الدعوى (إن وجدت في الأوراق فقط).
+3. الدفوع الشكلية والموضوعية المتاحة وفق القانون المصري دون اختلاق نصوص أو وقائع.
+4. أوجه القوة والضعف والمستندات أو الإجراءات المكملة المطلوبة.
+
+[نوع_العمل_القانوني]
+اذكر في سطر واحد محدد نوع العمل أو المستند القانوني الأنسب الذي يقتضيه التفنيد (مثل: صحيفة دعوى، مذكرة دفاع، مذكرة ختامية، مذكرة رد وتعقيب، إنذار على يد محضر، مرافعة جنائية شفوية، حافظة مستندات، أو غيرها).
+
+[رسالة_التوجيه_للصياغة]
+اكتب رسالة توجيه واضحة ومباشرة وجاهزة للإرسال إلى واجهة الصياغة القانونية تتضمن: نوع العمل المطلوب، والمحكمة/الجهة القضائية المستخلصة إن وجدت في الوقائع، والأساس القانوني والدفوع المعتمدة والطلبات النهائية التي يجب الالتزام بها حرفياً عند الصياغة.`;
+}
+
+function buildDraftingPrompt(payload: Record<string, unknown>): string {
+  const mode = String(payload.mode || 'free');
+  const workType = String(payload.workType || '');
+  const facts = String(payload.facts || '');
+  const requests = String(payload.requests || '');
+  const refutationPrompt = String(payload.refutationPrompt || '');
+  const refutationAnalysis = String(payload.refutationAnalysis || '');
+  const styleProfile = String(payload.styleProfile || '');
+  const caseSummary = String(payload.caseSummary || '');
+
+  const styleBlock = styleProfile
+    ? `\nملف محاكاة أسلوب المحامي الشخصي (من خزينة النماذج السابقة — التزم بالبناء اللغوي وتسلسل الأفكار وافتتاح الكلام وخاتمته فقط، ويُمنع منعاً باتاً إدراج أو نسخ أي ترويسة مكتب أو بيانات محامٍ من القوالب):\n${styleProfile}\n`
+    : '';
+
+  const summaryBlock = caseSummary
+    ? `\nتقرير ملخص ما سبق في ملف القضية المتداولة (للبناء عليه وتجنب التكرار):\n${caseSummary}\n`
+    : '';
+
+  if (mode === 'refutation') {
+    return `أنت مكلف بتنفيذ الصياغة القانونية النهائية التامة عبر **مسار التفنيد**.
+التزم التزاماً حرفياً بنوع العمل القانوني والرسالة الموجّهة والوقائع والطلبات الواردة من التفنيد كما هي، دون إعادة تحليل أو فتح القضية من جديد أو تغيير مسارها.
+${styleBlock}${summaryBlock}
+نوع العمل القانوني المحدد من التفنيد: ${workType}
+
+رسالة التوجيه المعتمدة من التفنيد:
+${refutationPrompt}
+
+الخلاصة التحليلية للتفنيد:
+${refutationAnalysis}
+
+الوقائع:
+${facts}
+
+الطلبات:
+${requests || 'وفق ما انتهت إليه رسالة التوجيه في التفنيد.'}
+
+اكتب المستند القضائي كاملاً جاهزاً للاستخدام والمراجعة في المحاكم المصرية، مع الالتزام الكامل بعدم اختلاق أي وقائع أو أرقام مواد غير متأكد منها، ودون إضافة ترويسة مكتب.`;
+  }
+
+  return `أنت مكلف بإعداد صياغة قانونية كاملة عبر **مسار الصياغة الحرة** وفق القانون المصري وأصول الصياغة القضائية المصرية.
+${styleBlock}${summaryBlock}
+نوع العمل القضائي المطلوب: ${workType || 'مذكرة / مستند قانوني مناسب للوقائع'}
+
+الوقائع والأوراق المقدمة:
+${facts}
+
+الطلبات / الغاية المطلوبة:
+${requests || 'تحديد وصياغة الطلبات القانونية اللازمة استناداً إلى الوقائع المقدمة فقط.'}
+
+حلل الوقائع المقدمة بدقة وصُغ المستند القانوني كاملاً متكاملاً بالأسلوب القضائي المصري الرصين، دون اختلاق وقائع أو مواد غير متأكد منها، ودون إدراج ترويسة مكتب.`;
+}
+
+function buildStyleAnalysisPrompt(payload: Record<string, unknown>): string {
+  const samples = Array.isArray(payload.samples) ? payload.samples : [];
+  const joined = samples
+    .map((s, idx) => {
+      const item = s as { title?: string; content?: string };
+      return `--- نموذج ${idx + 1}: ${item.title || 'بدون عنوان'} ---\n${String(item.content || '').slice(0, 6000)}`;
+    })
+    .join('\n\n');
+
+  return `حلل النماذج القانونية السابقة للمحامي لاستخراج "بصمة الأسلوب الشخصي" بدقة حتى تتم محاكاتها لاحقاً في الصياغة القانونية.
+تنبيه حاسم: استبعد تماماً وتجاهل "ترويسة المكتب" وبيانات المحامي وعنوانه وأرقام الهواتف والشعارات عند تحليل الأسلوب؛ لأن الترويسة تُدار داخل القوالب المستقلة في المحرر.
+
+المطلوب تحديده بوضوح وإيجاز عملي:
+1. طريقة افتتاح الكلام والبسملة أو الديباجة القضائية المعتادة.
+2. تسلسل الأفكار وبناء الفقرات (كيف ينتقل من الوقائع إلى الدفوع ثم الأسانيد ثم الطلبات).
+3. المفردات والتراكيب اللغوية المميزة والروابط البلاغية التي يفضلها المحامي.
+4. أسلوب صياغة الطلبات الختامية وخاتمة المستند.
+
+النماذج المرفوعة:
+${joined}`;
+}
+
+function buildCaseSummaryPrompt(payload: Record<string, unknown>): string {
+  const caseName = String(payload.caseName || '');
+  const facts = String(payload.facts || '');
+  const requests = String(payload.requests || '');
+  const latestRefutation = String(payload.latestRefutation || '');
+  const latestDraft = String(payload.latestDraft || '');
+  const prevSummary = String(payload.prevSummary || '');
+
+  return `أعد "تقرير ملخص" مركزاً ودقيقاً للقضية المتداولة (${caseName}) بحيث يُستخدم لاحقاً كمرجع مختصر بدلاً من إرسال كامل المستندات الطويلة في المراحل التالية لتجنب تضخم المدخلات.
+اذكر فقط الحقائق الثابتة دون اختلاق أو زيادة:
+- أطراف النزاع وصفاتهم (كما وردت في الأوراق فقط).
+- ملخص الوقائع الجوهرية والتواريخ المؤكدة.
+- الطلبات والدفوع الأساسية التي سبق تقريرها في التفنيد أو الصياغة.
+- آخر ما انتهت إليه القضية وحالتها الحالية.
+
+${prevSummary ? `التلخيص السابق:\n${prevSummary}\n\n` : ''}${facts ? `الوقائع الحالية:\n${facts.slice(0, 6000)}\n\n` : ''}${requests ? `الطلبات:\n${requests}\n\n` : ''}${latestRefutation ? `خلاصة آخر تفنيد:\n${latestRefutation.slice(0, 4000)}\n\n` : ''}${latestDraft ? `خلاصة آخر صياغة:\n${latestDraft.slice(0, 4000)}\n\n` : ''}`;
+}
+
+function buildChatActionPrompt(payload: Record<string, unknown>): {
+  prompt: string;
+  mode: 'edit' | 'qa' | 'extract';
+} {
+  const actionMode = String(payload.actionMode || 'qa') as 'edit' | 'qa' | 'extract';
+  const contextType = String(payload.contextType || 'draft');
+  const currentResult = String(payload.currentResult || '');
+  const userMessage = String(payload.userMessage || '');
+  const facts = String(payload.facts || '');
+
+  if (actionMode === 'edit') {
+    return {
+      mode: 'edit',
+      prompt: `لديك النص القانوني الحالي (${contextType === 'refutation' ? 'نتيجة التفنيد' : 'الصياغة القانونية'}):
+"""
+${currentResult}
+"""
+
+طلب التعديل من المحامي:
+"${userMessage}"
+
+المطلوب: نفّذ التعديل المطلوب بدقة متناهية على النص الحالي (تعديل صياغة أو سطر أو فقرة أو عبارة)، وأخرج النص الكامل بعد تطبيق التعديل مباشرةً داخل العلامات التالية دون أي تعليق خارجي قبلها:
+[النص_المعدل]
+... كامل النص بعد تطبيق التعديل ...
+[ملخص_التعديل]
+... جملة قصيرة توضح التعديل الذي تم ...`,
+    };
+  }
+
+  if (actionMode === 'extract') {
+    return {
+      mode: 'extract',
+      prompt: `لديك النص القانوني التالي:
+"""
+${currentResult}
+"""
+
+طلب الاستخراج من المحامي:
+"${userMessage}"
+
+استخرج الجزء المطلوب بدقة وعرضه واضحاً ومنسقاً داخل الشات كما طلبه المحامي دون تحريف أو إضافة من خارج النص.`,
+    };
+  }
+
+  return {
+    mode: 'qa',
+    prompt: `أنت تجيب عن سؤال المحامي حول النتيجة أو القضية استناداً إلى النص التالي والوقائع المقدمة فقط دون اختلاق وقائع أو مواد غير متأكد منها:
+
+النتيجة الحالية:
+"""
+${currentResult.slice(0, 12000)}
+"""
+${facts ? `\nالوقائع المرجعية:\n${facts.slice(0, 4000)}\n` : ''}
+سؤال المحامي:
+"${userMessage}"`,
+  };
+}
+
+export function createServerTask(params: {
+  type: ServerTaskType;
+  title: string;
+  caseId?: string;
+  payload: Record<string, unknown>;
+  steps?: Array<{ id: string; label: string; fileId?: string; mimeType?: string }>;
+}): ServerTask {
+  const now = new Date().toISOString();
+  const task: ServerTask = {
+    id: `tsk_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+    type: params.type,
+    status: 'queued',
+    title: params.title,
+    caseId: params.caseId,
+    payload: params.payload,
+    steps: (params.steps || []).map((s) => ({
+      ...s,
+      status: 'pending',
+    })),
+    currentStepIndex: 0,
+    partialText: '',
+    continuationCount: 0,
+    createdAt: now,
+    updatedAt: now,
+  };
+  return saveTask(task);
+}
+
+/**
+ * Executes ONE sequential step of a task (fits comfortably inside Vercel execution limits
+ * and saves progress immediately so Refresh or interruptions never lose data).
+ */
+export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
+  const task = getTaskById(taskId);
+  if (!task) {
+    throw new Error('المهمة غير موجودة');
+  }
+  if (task.status === 'completed' || task.status === 'failed') {
+    return task;
+  }
+
+  const { maxAutoContinuations } = getExecutionConfig();
+  task.status = 'running';
+  saveTask(task);
+
+  try {
+    if (task.type === 'ocr_batch') {
+      // Strictly sequential: process ONLY the current pending step
+      const idx = task.steps.findIndex((s) => s.status === 'pending' || s.status === 'running');
+      if (idx === -1) {
+        const combinedText = task.steps
+          .map((s) => (s.extractedText ? `--- ${s.label} ---\n${s.extractedText}` : ''))
+          .filter(Boolean)
+          .join('\n\n');
+        task.status = 'completed';
+        task.result = { extractedText: combinedText };
+        saveTask(task);
+        await sendPushToAll({
+          title: 'أمين — اكتمل استخراج النصوص',
+          body: `تم استخراج النصوص من ${task.steps.length} ملف/صفحة بنجاح.`,
+          taskId: task.id,
+        });
+        return task;
+      }
+
+      task.currentStepIndex = idx;
+      const step = task.steps[idx];
+      step.status = 'running';
+      saveTask(task);
+
+      if (!step.fileId) {
+        step.status = 'failed';
+        step.error = 'الملف غير مرفق';
+      } else {
+        const fileData = getUploadedFile(step.fileId);
+        if (!fileData) {
+          step.status = 'failed';
+          step.error = 'تعذر العثور على الملف المحفوظ على السيرفر';
+        } else {
+          const ocrRes = await runVisionOcrStep({
+            base64Data: fileData.buffer.toString('base64'),
+            mimeType: step.mimeType || fileData.meta.mimeType,
+            fileName: step.label,
+            previousPartial: step.extractedText || '',
+            keyOffset: idx + task.continuationCount,
+          });
+
+          const merged = smartMergeContinuation(
+            step.extractedText || '',
+            ocrRes.text
+          );
+          step.extractedText = cleanCompletionMarker(merged);
+
+          if (!ocrRes.completed) {
+            if (task.continuationCount < maxAutoContinuations) {
+              task.continuationCount += 1;
+              task.status = 'continuing';
+              saveTask(task);
+              return task;
+            }
+            step.status = 'failed';
+            step.error = 'لم يكتمل استخراج النص بعد استنفاد محاولات الاستكمال؛ لم تُعتمد النتيجة كاستخراج مكتمل.';
+            task.status = 'failed';
+            task.error = step.error;
+            saveTask(task);
+            await sendPushToAll({
+              title: 'أمين — تعذر إكمال استخراج النص',
+              body: `تعذر إكمال استخراج ${step.label}. النتيجة الجزئية محفوظة للمراجعة.`,
+              taskId: task.id,
+            });
+            return task;
+          }
+
+          step.status = 'completed';
+        }
+      }
+
+      if (task.steps.some((s) => s.status === 'failed')) {
+        task.status = 'failed';
+        task.error = task.steps.filter((s) => s.status === 'failed').map((s) => `${s.label}: ${s.error || 'تعذر استخراج الملف'}`).join('؛ ');
+        saveTask(task);
+        await sendPushToAll({
+          title: 'أمين — تعذر إكمال استخراج بعض الملفات',
+          body: 'تم حفظ النصوص المستخرجة، لكن توجد ملفات لم يكتمل استخراجها.',
+          taskId: task.id,
+        });
+        return task;
+      }
+
+      const nextIdx = task.steps.findIndex((s) => s.status === 'pending');
+      if (nextIdx === -1) {
+        const combinedText = task.steps
+          .map((s) => (s.extractedText ? `--- ${s.label} ---\n${s.extractedText}` : ''))
+          .filter(Boolean)
+          .join('\n\n');
+        task.status = 'completed';
+        task.result = { extractedText: combinedText };
+        saveTask(task);
+        await sendPushToAll({
+          title: 'أمين — اكتمل استخراج النصوص (OCR)',
+          body: `تمت معالجة ${task.steps.length} ملف/صفحة بنجاح.`,
+          taskId: task.id,
+        });
+      } else {
+        task.currentStepIndex = nextIdx;
+        task.status = 'continuing';
+        saveTask(task);
+      }
+      return task;
+    }
+
+    if (task.type === 'refutation') {
+      const prompt = buildRefutationPrompt(task.payload);
+      const res = await runGeneralTextStep({
+        prompt,
+        previousPartial: task.partialText,
+        requireMarker: true,
+        keyOffset: task.continuationCount,
+      });
+
+      task.partialText = smartMergeContinuation(task.partialText, res.text);
+
+      if (!res.completed) {
+        if (task.continuationCount < maxAutoContinuations) {
+          task.continuationCount += 1;
+          task.status = 'continuing';
+          saveTask(task);
+          return task;
+        }
+        task.status = 'failed';
+        task.error = 'توقّف التوليد قبل اكتمال النتيجة بعد استنفاد محاولات الاستكمال؛ تم حفظ النص الجزئي ولم يُعتمد كنتيجة نهائية.';
+        saveTask(task);
+        await sendPushToAll({
+          title: 'أمين — لم تكتمل المهمة',
+          body: 'تم حفظ النص الجزئي، لكن تعذر اعتماد النتيجة كمكتملة. أعد المحاولة لاحقاً.',
+          taskId: task.id,
+        });
+        return task;
+      }
+
+      const parsed = parseRefutationSections(task.partialText);
+      task.status = 'completed';
+      task.result = {
+        analysis: parsed.analysis,
+        workType: parsed.workType,
+        draftingPrompt: parsed.draftingPrompt,
+        modelUsed: res.modelUsed,
+      };
+      saveTask(task);
+      await sendPushToAll({
+        title: 'أمين — اكتمل التفنيد القانوني',
+        body: `تم إعداد تقرير التفنيد وتحديد العمل القانوني: ${parsed.workType}`,
+        taskId: task.id,
+      });
+      return task;
+    }
+
+    if (task.type === 'drafting') {
+      const prompt = buildDraftingPrompt(task.payload);
+      const res = await runGeneralTextStep({
+        prompt,
+        previousPartial: task.partialText,
+        requireMarker: true,
+        keyOffset: task.continuationCount,
+      });
+
+      task.partialText = smartMergeContinuation(task.partialText, res.text);
+
+      if (!res.completed) {
+        if (task.continuationCount < maxAutoContinuations) {
+          task.continuationCount += 1;
+          task.status = 'continuing';
+          saveTask(task);
+          return task;
+        }
+        task.status = 'failed';
+        task.error = 'توقّف التوليد قبل اكتمال النتيجة بعد استنفاد محاولات الاستكمال؛ تم حفظ النص الجزئي ولم يُعتمد كنتيجة نهائية.';
+        saveTask(task);
+        await sendPushToAll({
+          title: 'أمين — لم تكتمل المهمة',
+          body: 'تم حفظ النص الجزئي، لكن تعذر اعتماد النتيجة كمكتملة. أعد المحاولة لاحقاً.',
+          taskId: task.id,
+        });
+        return task;
+      }
+
+      const finalText = cleanCompletionMarker(task.partialText);
+      task.status = 'completed';
+      task.result = {
+        draftText: finalText,
+        workType: String(task.payload.workType || ''),
+        modelUsed: res.modelUsed,
+      };
+      saveTask(task);
+      await sendPushToAll({
+        title: 'أمين — اكتملت الصياغة القانونية',
+        body: `تم إنجاز الصياغة المطلوبة وهي جاهزة للمراجعة والنقل إلى المحرر.`,
+        taskId: task.id,
+      });
+      return task;
+    }
+
+    if (task.type === 'style_analysis') {
+      const prompt = buildStyleAnalysisPrompt(task.payload);
+      const res = await runGeneralTextStep({
+        prompt,
+        previousPartial: task.partialText,
+        requireMarker: true,
+        keyOffset: task.continuationCount,
+      });
+      task.partialText = smartMergeContinuation(task.partialText, res.text);
+      if (!res.completed) {
+        if (task.continuationCount < maxAutoContinuations) {
+          task.continuationCount += 1;
+          task.status = 'continuing';
+          saveTask(task);
+          return task;
+        }
+        task.status = 'failed';
+        task.error = 'توقّف التوليد قبل اكتمال النتيجة بعد استنفاد محاولات الاستكمال؛ تم حفظ النص الجزئي ولم يُعتمد كنتيجة نهائية.';
+        saveTask(task);
+        await sendPushToAll({
+          title: 'أمين — لم تكتمل المهمة',
+          body: 'تم حفظ النص الجزئي، لكن تعذر اعتماد النتيجة كمكتملة. أعد المحاولة لاحقاً.',
+          taskId: task.id,
+        });
+        return task;
+      }
+      task.status = 'completed';
+      task.result = { styleProfile: cleanCompletionMarker(task.partialText) };
+      saveTask(task);
+      return task;
+    }
+
+    if (task.type === 'case_summary') {
+      const prompt = buildCaseSummaryPrompt(task.payload);
+      const res = await runGeneralTextStep({
+        prompt,
+        previousPartial: task.partialText,
+        requireMarker: true,
+        keyOffset: task.continuationCount,
+      });
+      task.partialText = smartMergeContinuation(task.partialText, res.text);
+      if (!res.completed) {
+        if (task.continuationCount < maxAutoContinuations) {
+          task.continuationCount += 1;
+          task.status = 'continuing';
+          saveTask(task);
+          return task;
+        }
+        task.status = 'failed';
+        task.error = 'توقّف التوليد قبل اكتمال النتيجة بعد استنفاد محاولات الاستكمال؛ تم حفظ النص الجزئي ولم يُعتمد كنتيجة نهائية.';
+        saveTask(task);
+        await sendPushToAll({
+          title: 'أمين — لم تكتمل المهمة',
+          body: 'تم حفظ النص الجزئي، لكن تعذر اعتماد النتيجة كمكتملة. أعد المحاولة لاحقاً.',
+          taskId: task.id,
+        });
+        return task;
+      }
+      task.status = 'completed';
+      task.result = { summary: cleanCompletionMarker(task.partialText) };
+      saveTask(task);
+      return task;
+    }
+
+    if (task.type === 'chat_action') {
+      const built = buildChatActionPrompt(task.payload);
+      const res = await runGeneralTextStep({
+        prompt: built.prompt,
+        previousPartial: task.partialText,
+        requireMarker: true,
+        keyOffset: task.continuationCount,
+      });
+      task.partialText = smartMergeContinuation(task.partialText, res.text);
+      if (!res.completed) {
+        if (task.continuationCount < maxAutoContinuations) {
+          task.continuationCount += 1;
+          task.status = 'continuing';
+          saveTask(task);
+          return task;
+        }
+        task.status = 'failed';
+        task.error = 'توقّف التوليد قبل اكتمال النتيجة بعد استنفاد محاولات الاستكمال؛ تم حفظ النص الجزئي ولم يُعتمد كنتيجة نهائية.';
+        saveTask(task);
+        await sendPushToAll({
+          title: 'أمين — لم تكتمل المهمة',
+          body: 'تم حفظ النص الجزئي، لكن تعذر اعتماد النتيجة كمكتملة. أعد المحاولة لاحقاً.',
+          taskId: task.id,
+        });
+        return task;
+      }
+
+      const cleaned = cleanCompletionMarker(task.partialText);
+      if (built.mode === 'edit') {
+        const editedMatch = cleaned.match(
+          /\[النص_المعدل\]([\s\S]*?)(?=\[ملخص_التعديل\]|$)/
+        );
+        const summaryMatch = cleaned.match(/\[ملخص_التعديل\]([\s\S]*?)$/);
+        const updatedText = editedMatch ? editedMatch[1].trim() : cleaned;
+        const reply = summaryMatch
+          ? summaryMatch[1].trim()
+          : 'تم تطبيق التعديل المطلوب مباشرةً على النتيجة.';
+        task.result = { actionMode: 'edit', updatedText, reply };
+      } else {
+        task.result = { actionMode: built.mode, reply: cleaned };
+      }
+      task.status = 'completed';
+      saveTask(task);
+      return task;
+    }
+
+    throw new Error('نوع المهمة غير مدعوم');
+  } catch (err) {
+    task.status = 'failed';
+    task.error = err instanceof Error ? err.message : 'حدث خطأ أثناء تنفيذ المهمة';
+    saveTask(task);
+    return task;
+  }
+}
+
+// Persistent Express background loop (runs sequentially when server stays alive locally)
+let workerActive = false;
+
+export function kickBackgroundWorker() {
+  if (process.env.VERCEL === '1') return; // Vercel runs per-step via API calls
+  if (workerActive) return;
+  workerActive = true;
+
+  void (async () => {
+    try {
+      while (true) {
+        const all = listTasks();
+        // Recover any task left in 'running' from an unexpected restart, or pick queued/continuing
+        const nextTask = all
+          .slice()
+          .reverse()
+          .find(
+            (t) =>
+              t.status === 'queued' ||
+              t.status === 'continuing' ||
+              t.status === 'running'
+          );
+        if (!nextTask) break;
+        await executeTaskNextStep(nextTask.id);
+      }
+    } finally {
+      workerActive = false;
+    }
+  })();
+}
