@@ -8,7 +8,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import { prepareUploadedFiles } from '../lib/docExtract';
+import { groupLocalExtractedTexts, groupOcrStepResults, prepareUploadedFiles } from '../lib/docExtract';
 import type {
   LegalCase,
   ServerTask,
@@ -92,25 +92,21 @@ export const RefutationView: React.FC<RefutationViewProps> = ({
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 
     for (const ocrTask of candidates) {
-      const extracted = String(ocrTask.result?.extractedText || '').trim() ||
-        ocrTask.steps
-          .filter((step) => step.status === 'completed' && step.extractedText?.trim())
-          .map((step) => `--- ${step.label} ---\n${step.extractedText!.trim()}`)
-          .join('\n\n')
-          .trim();
-
-      // Do not mark an empty task as applied: a later refresh may recover its saved steps.
-      if (!extracted) continue;
-
-      const newDocs: UploadedDocMeta[] = ocrTask.steps
-        .filter((step) => step.status === 'completed' && step.extractedText?.trim())
-        .map((step) => ({
-          id: step.id,
-          name: step.label,
-          kind: 'image',
-          extractedText: step.extractedText || '',
+      const resultDocuments = Array.isArray(ocrTask.result?.documents)
+        ? ocrTask.result.documents as Array<{ id: string; name: string; kind: 'image' | 'pdf'; text: string }>
+        : groupOcrStepResults(ocrTask.steps);
+      const newDocs: UploadedDocMeta[] = resultDocuments
+        .filter((document) => document.text?.trim())
+        .map((document) => ({
+          id: document.id,
+          name: document.name,
+          kind: document.kind === 'pdf' ? 'pdf_page' : 'image',
+          extractedText: document.text,
           createdAt: ocrTask.updatedAt || new Date().toISOString(),
         }));
+
+      // Leave empty tasks eligible for recovery after a refresh.
+      if (!newDocs.length) continue;
 
       appliedTaskIdsRef.current.add(ocrTask.id);
       onUpdateCase((prev) => {
@@ -184,35 +180,52 @@ export const RefutationView: React.FC<RefutationViewProps> = ({
 
     try {
       const prepared = await prepareUploadedFiles(files);
+      const visionDocumentIds = new Set(prepared.visionImages.map((image) => image.documentId));
+      const localDocuments = groupLocalExtractedTexts(prepared.localExtractedTexts, visionDocumentIds);
 
-      if (prepared.localExtractedTexts.length > 0) {
-        const localBlock = prepared.localExtractedTexts
-          .map((item) => `--- ${item.name} ---\n${item.text}`)
-          .join('\n\n');
-        const localMetas: UploadedDocMeta[] = prepared.localExtractedTexts.map(
-          (item, i) => ({
-            id: `loc_${Date.now()}_${i}`,
-            name: item.name,
-            kind: item.kind,
-            extractedText: item.text,
-            createdAt: new Date().toISOString(),
-          })
-        );
-
-        onUpdateCase((prev) => ({
-          ...prev,
-          facts: prev.facts ? `${prev.facts}\n\n${localBlock}` : localBlock,
-          uploadedFiles: [...prev.uploadedFiles, ...localMetas],
+      if (localDocuments.length > 0) {
+        const localMetas: UploadedDocMeta[] = localDocuments.map((document) => ({
+          id: document.id,
+          name: document.name,
+          kind: document.kind,
+          extractedText: document.text,
+          createdAt: new Date().toISOString(),
         }));
+        onUpdateCase((prev) => {
+          const existingIds = new Set(prev.uploadedFiles.map((file) => file.id));
+          const unseen = localMetas.filter((file) => !existingIds.has(file.id));
+          if (!unseen.length) return prev;
+          const block = unseen.map((file) => `--- ${file.name} ---\\n${file.extractedText}`).join('\\n\\n');
+          return {
+            ...prev,
+            facts: prev.facts ? `${prev.facts}\\n\\n${block}` : block,
+            uploadedFiles: [...prev.uploadedFiles, ...unseen],
+          };
+        });
       }
 
       if (prepared.visionImages.length > 0) {
         const steps: Array<{
           id: string;
           label: string;
-          fileId: string;
-          mimeType: string;
-        }> = [];
+          fileId?: string;
+          mimeType?: string;
+          documentId?: string;
+          documentName?: string;
+          documentKind?: 'image' | 'pdf';
+          pageNumber?: number;
+          initialText?: string;
+        }> = prepared.localExtractedTexts
+          .filter((item) => visionDocumentIds.has(item.documentId))
+          .map((item) => ({
+            id: `${item.documentId}_page_${item.pageNumber || 1}`,
+            label: item.name,
+            documentId: item.documentId,
+            documentName: item.documentName,
+            documentKind: 'pdf' as const,
+            pageNumber: item.pageNumber,
+            initialText: item.text,
+          }));
 
         for (let i = 0; i < prepared.visionImages.length; i++) {
           const img = prepared.visionImages[i];
@@ -233,6 +246,10 @@ export const RefutationView: React.FC<RefutationViewProps> = ({
             label: img.name,
             fileId: uploaded.file.id,
             mimeType: img.mimeType,
+            documentId: img.documentId,
+            documentName: img.documentName,
+            documentKind: img.documentKind,
+            pageNumber: img.pageNumber,
           });
         }
 
