@@ -113,6 +113,70 @@ async function processPdfFile(file: File, documentId: string): Promise<{
   return { textPages, imagePages };
 }
 
+export interface GroupedLocalDocument {
+  id: string;
+  name: string;
+  kind: 'word' | 'pdf_text';
+  text: string;
+}
+
+export function groupLocalExtractedTexts(
+  items: PreparedDocumentResult['localExtractedTexts'],
+  excludedDocumentIds: Set<string> = new Set(),
+): GroupedLocalDocument[] {
+  const grouped = new Map<string, typeof items>();
+  for (const item of items) {
+    if (excludedDocumentIds.has(item.documentId)) continue;
+    grouped.set(item.documentId, [...(grouped.get(item.documentId) || []), item]);
+  }
+  return [...grouped.entries()].map(([id, pages]) => {
+    const ordered = [...pages].sort((a, b) => (a.pageNumber || 0) - (b.pageNumber || 0));
+    const first = ordered[0];
+    const isPdf = ordered.some((item) => item.kind === 'pdf_text');
+    const text = isPdf
+      ? ordered.map((item) => `--- صفحة ${item.pageNumber || 1} ---\\n${item.text}`).join('\\n\\n')
+      : ordered.map((item) => item.text).join('\\n\\n');
+    return { id, name: first.documentName || first.name, kind: isPdf ? 'pdf_text' : 'word', text };
+  });
+}
+
+export function groupOcrStepResults(steps: Array<{
+  id: string; label: string; status: string; extractedText?: string;
+  documentId?: string; documentName?: string; documentKind?: 'image' | 'pdf';
+  pageNumber?: number; mimeType?: string;
+}>): Array<{ id: string; name: string; kind: 'image' | 'pdf'; text: string; pageCount: number }> {
+  const groups = new Map<string, {
+    id: string; name: string; kind: 'image' | 'pdf';
+    pages: Array<{ pageNumber: number; text: string }>; texts: string[];
+  }>();
+  for (const step of steps) {
+    const text = String(step.extractedText || '').trim();
+    if (!text || step.status !== 'completed') continue;
+    const id = step.documentId || step.id;
+    const group = groups.get(id) || {
+      id,
+      name: step.documentName || step.label,
+      kind: step.documentKind || 'image',
+      pages: [],
+      texts: [],
+    };
+    if (typeof step.pageNumber === 'number' && step.pageNumber > 0) group.pages.push({ pageNumber: step.pageNumber, text });
+    else group.texts.push(text);
+    groups.set(id, group);
+  }
+  return [...groups.values()].map((group) => {
+    const pages = group.pages.sort((a, b) => a.pageNumber - b.pageNumber);
+    const pageText = pages.map((page) => `--- صفحة ${page.pageNumber} ---\\n${page.text}`);
+    return {
+      id: group.id,
+      name: group.name,
+      kind: group.kind,
+      text: [...pageText, ...group.texts].join('\\n\\n').trim(),
+      pageCount: pages.length || group.texts.length,
+    };
+  });
+}
+
 export async function prepareUploadedFiles(files: FileList | File[]): Promise<PreparedDocumentResult> {
   const list = Array.from(files);
   const localExtractedTexts: PreparedDocumentResult['localExtractedTexts'] = [];
