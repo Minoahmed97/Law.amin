@@ -29,6 +29,7 @@ import {
   type ServerTaskType,
 } from './storage.ts';
 import {
+  cancelServerTask,
   createServerTask,
   executeTaskNextStep,
   kickBackgroundWorker,
@@ -314,6 +315,16 @@ export function createApp() {
     } finally {
       inFlightSteps.delete(taskId);
     }
+  });
+
+  app.post('/api/tasks/:id/cancel', requireAuth, (req, res) => {
+    const taskId = String(req.params.id || '');
+    const task = cancelServerTask(taskId);
+    if (!task) {
+      res.status(404).json({ error: 'المهمة غير موجودة' });
+      return;
+    }
+    res.json({ task, cancellationScope: 'current-server-instance' });
   });
 
   app.delete('/api/tasks/:id', requireAuth, (req, res) => {
