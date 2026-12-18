@@ -166,7 +166,7 @@ export default function App() {
     Boolean(capabilities?.vapidEnabled)
   );
 
-  const { tasks, startTask } = useBackgroundTasks(
+  const { tasks, startTask, cancelTask } = useBackgroundTasks(
     Boolean(authStatus?.authenticated),
     notifications.notifyTaskComplete
   );
@@ -671,6 +671,36 @@ export default function App() {
                 {notifications.statusMessage}
               </div>
             )}
+
+            <div className="space-y-2 max-h-64 overflow-y-auto">
+              <div className="text-xs font-bold text-[#0F2942]">مهام السيرفر</div>
+              {tasks.length === 0 ? (
+                <div className="text-xs text-[#64748B]">لا توجد مهام محفوظة.</div>
+              ) : tasks.slice(0, 12).map((task) => {
+                const running = task.status === 'queued' || task.status === 'running' || task.status === 'continuing';
+                const statusLabel = task.status === 'completed' ? 'مكتملة' :
+                  task.status === 'failed' ? 'فشلت' :
+                  task.status === 'cancelled' ? 'متوقفة' :
+                  task.status === 'queued' ? 'في الانتظار' : 'قيد التنفيذ';
+                return (
+                  <div key={task.id} className="flex items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-2.5">
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-semibold text-[#0F2942]">{task.title}</div>
+                      <div className="text-[11px] text-[#64748B]">{statusLabel}</div>
+                    </div>
+                    {running && (
+                      <button
+                        type="button"
+                        onClick={() => void cancelTask(task.id).catch(() => {})}
+                        className="shrink-0 rounded-md border border-[#FCA5A5] px-2.5 py-1.5 text-[11px] font-semibold text-[#B91C1C] hover:bg-[#FEF2F2]"
+                      >
+                        إيقاف
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
 
             <div className="flex flex-col sm:flex-row gap-2 pt-2">
               <button
