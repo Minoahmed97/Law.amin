@@ -50,7 +50,9 @@ export function useBackgroundTasks(
     for (const serverTask of serverTasks) {
       const previous = map.get(serverTask.id);
       const merged = previous?.workflowRunId
-        ? mergeWorkflowSnapshot(previous, serverTask)
+        ? (serverTask.updatedAt > previous.updatedAt
+            ? mergeWorkflowSnapshot(previous, serverTask)
+            : previous)
         : serverTask;
       map.set(merged.id, merged);
       await saveLocalTask(merged);
@@ -348,13 +350,15 @@ export function useBackgroundTasks(
       method: 'POST',
       body: JSON.stringify({ runId: current?.workflowRunId }),
     });
-    if (!data.task) {
+    const sourceTask = data.task || current;
+    if (!sourceTask) {
       throw new Error('تعذر استعادة المهمة بعد الإيقاف');
     }
     const task = {
-      ...data.task,
-      workflowRunId: current?.workflowRunId || data.task.workflowRunId,
-      workflowHookToken: current?.workflowHookToken || data.task.workflowHookToken,
+      ...sourceTask,
+      status: 'cancelled',
+      workflowRunId: current?.workflowRunId || sourceTask.workflowRunId,
+      workflowHookToken: current?.workflowHookToken || sourceTask.workflowHookToken,
     };
     await updateTaskLocally(task);
     return task;
