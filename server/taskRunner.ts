@@ -430,7 +430,7 @@ export async function executeTaskNextStep(
         task.status = 'completed';
         task.result = { extractedText: combinedText, documents };
         saveProgress(task);
-        await sendPushToAll({
+        if (writeThrough) await sendPushToAll({
           title: 'أمين — اكتمل استخراج النصوص',
           body: `تم استخراج النصوص من ${task.steps.length} ملف/صفحة بنجاح.`,
           taskId: task.id,
@@ -497,7 +497,7 @@ export async function executeTaskNextStep(
             task.status = 'failed';
             task.error = step.error;
             saveProgress(task);
-            await sendPushToAll({
+            if (writeThrough) await sendPushToAll({
               title: 'أمين — تعذر إكمال استخراج النص',
               body: `تعذر إكمال استخراج ${step.label}. النتيجة الجزئية محفوظة للمراجعة.`,
               taskId: task.id,
@@ -512,7 +512,7 @@ export async function executeTaskNextStep(
         task.status = 'failed';
         task.error = task.steps.filter((s) => s.status === 'failed').map((s) => `${s.label}: ${s.error || 'تعذر استخراج الملف'}`).join('؛ ');
         saveProgress(task);
-        await sendPushToAll({
+        if (writeThrough) await sendPushToAll({
           title: 'أمين — تعذر إكمال استخراج بعض الملفات',
           body: 'تم حفظ النصوص المستخرجة، لكن توجد ملفات لم يكتمل استخراجها.',
           taskId: task.id,
@@ -529,7 +529,7 @@ export async function executeTaskNextStep(
         task.status = 'completed';
         task.result = { extractedText: combinedText, documents };
         saveProgress(task);
-        await sendPushToAll({
+        if (writeThrough) await sendPushToAll({
           title: 'أمين — اكتمل استخراج النصوص (OCR)',
           body: `تمت معالجة ${task.steps.length} ملف/صفحة بنجاح.`,
           taskId: task.id,
@@ -565,7 +565,7 @@ export async function executeTaskNextStep(
         task.status = 'failed';
         task.error = 'توقّف التوليد قبل اكتمال النتيجة بعد استنفاد محاولات الاستكمال؛ تم حفظ النص الجزئي ولم يُعتمد كنتيجة نهائية.';
         saveProgress(task);
-        await sendPushToAll({
+        if (writeThrough) await sendPushToAll({
           title: 'أمين — لم تكتمل المهمة',
           body: 'تم حفظ النص الجزئي، لكن تعذر اعتماد النتيجة كمكتملة. أعد المحاولة لاحقاً.',
           taskId: task.id,
@@ -589,7 +589,7 @@ export async function executeTaskNextStep(
         modelUsed: res.modelUsed,
       };
       saveProgress(task);
-      await sendPushToAll({
+      if (writeThrough) await sendPushToAll({
         title: 'أمين — اكتمل التفنيد القانوني',
         body: `تم إعداد تقرير التفنيد وتحديد العمل القانوني: ${parsed.workType}`,
         taskId: task.id,
@@ -620,7 +620,7 @@ export async function executeTaskNextStep(
         task.status = 'failed';
         task.error = 'توقّف التوليد قبل اكتمال النتيجة بعد استنفاد محاولات الاستكمال؛ تم حفظ النص الجزئي ولم يُعتمد كنتيجة نهائية.';
         saveProgress(task);
-        await sendPushToAll({
+        if (writeThrough) await sendPushToAll({
           title: 'أمين — لم تكتمل المهمة',
           body: 'تم حفظ النص الجزئي، لكن تعذر اعتماد النتيجة كمكتملة. أعد المحاولة لاحقاً.',
           taskId: task.id,
@@ -643,7 +643,7 @@ export async function executeTaskNextStep(
         modelUsed: res.modelUsed,
       };
       saveProgress(task);
-      await sendPushToAll({
+      if (writeThrough) await sendPushToAll({
         title: 'أمين — اكتملت الصياغة القانونية',
         body: `تم إنجاز الصياغة المطلوبة وهي جاهزة للمراجعة والنقل إلى المحرر.`,
         taskId: task.id,
@@ -672,7 +672,7 @@ export async function executeTaskNextStep(
         task.status = 'failed';
         task.error = 'توقّف التوليد قبل اكتمال النتيجة بعد استنفاد محاولات الاستكمال؛ تم حفظ النص الجزئي ولم يُعتمد كنتيجة نهائية.';
         saveProgress(task);
-        await sendPushToAll({
+        if (writeThrough) await sendPushToAll({
           title: 'أمين — لم تكتمل المهمة',
           body: 'تم حفظ النص الجزئي، لكن تعذر اعتماد النتيجة كمكتملة. أعد المحاولة لاحقاً.',
           taskId: task.id,
@@ -706,7 +706,7 @@ export async function executeTaskNextStep(
         task.status = 'failed';
         task.error = 'توقّف التوليد قبل اكتمال النتيجة بعد استنفاد محاولات الاستكمال؛ تم حفظ النص الجزئي ولم يُعتمد كنتيجة نهائية.';
         saveProgress(task);
-        await sendPushToAll({
+        if (writeThrough) await sendPushToAll({
           title: 'أمين — لم تكتمل المهمة',
           body: 'تم حفظ النص الجزئي، لكن تعذر اعتماد النتيجة كمكتملة. أعد المحاولة لاحقاً.',
           taskId: task.id,
@@ -740,7 +740,7 @@ export async function executeTaskNextStep(
         task.status = 'failed';
         task.error = 'توقّف التوليد قبل اكتمال النتيجة بعد استنفاد محاولات الاستكمال؛ تم حفظ النص الجزئي ولم يُعتمد كنتيجة نهائية.';
         saveProgress(task);
-        await sendPushToAll({
+        if (writeThrough) await sendPushToAll({
           title: 'أمين — لم تكتمل المهمة',
           body: 'تم حفظ النص الجزئي، لكن تعذر اعتماد النتيجة كمكتملة. أعد المحاولة لاحقاً.',
           taskId: task.id,
