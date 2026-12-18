@@ -28,6 +28,8 @@ self.addEventListener('push', (event) => {
     badge: '/pwa-192x192.png',
     dir: 'rtl',
     lang: 'ar',
+    silent: false,
+    vibrate: [180, 80, 180],
     tag: data.taskId || 'amin-task',
     data: { url: data.url || '/' },
   };
@@ -40,8 +42,14 @@ self.addEventListener('notificationclick', (event) => {
   const targetUrl = (event.notification.data as { url?: string } | undefined)?.url || '/';
 
   event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (clientList) => {
       for (const client of clientList) {
+        if ('navigate' in client) {
+          const navigated = await client.navigate(targetUrl);
+          if (navigated && 'focus' in navigated) {
+            return navigated.focus();
+          }
+        }
         if ('focus' in client) {
           return client.focus();
         }
