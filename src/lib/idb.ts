@@ -65,8 +65,10 @@ async function putInStore<T>(storeName: string, value: T): Promise<void> {
     const tx = db.transaction(storeName, 'readwrite');
     const store = tx.objectStore(storeName);
     const req = store.put(value);
-    req.onsuccess = () => resolve();
-    req.onerror = () => reject(req.error);
+    req.onerror = () => reject(req.error || new Error('تعذر حفظ البيانات محلياً'));
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('تعذر إتمام حفظ البيانات محلياً'));
+    tx.onabort = () => reject(tx.error || new Error('تم إلغاء حفظ البيانات محلياً'));
   });
 }
 
@@ -76,8 +78,10 @@ async function deleteFromStore(storeName: string, key: string): Promise<void> {
     const tx = db.transaction(storeName, 'readwrite');
     const store = tx.objectStore(storeName);
     const req = store.delete(key);
-    req.onsuccess = () => resolve();
-    req.onerror = () => reject(req.error);
+    req.onerror = () => reject(req.error || new Error('تعذر حذف البيانات محلياً'));
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('تعذر إتمام حذف البيانات محلياً'));
+    tx.onabort = () => reject(tx.error || new Error('تم إلغاء حذف البيانات محلياً'));
   });
 }
 
