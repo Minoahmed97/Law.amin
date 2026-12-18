@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Check, Copy, MessageSquare, Send } from 'lucide-react';
 import type { ChatMessage, ServerTask, ServerTaskType } from '../types';
 import { VoiceMicButton } from './VoiceInputTools';
@@ -25,12 +25,50 @@ export const ResultChat: React.FC<ResultChatProps> = ({
   onApplyEditedResult,
   startTask,
 }) => {
+  const storageKey = `amin_result_chat_${contextType}_${String(caseId || 'general').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
   const [mode, setMode] = useState<'edit' | 'qa' | 'extract'>('edit');
   const [input, setInput] = useState('');
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [messages, setMessages] = useState<ChatMessage[]>(() => {
+    try {
+      if (typeof window === 'undefined') return [];
+      const saved = window.localStorage.getItem(storageKey);
+      const parsed = saved ? JSON.parse(saved) : [];
+      return Array.isArray(parsed) ? parsed.filter((message: any) =>
+        message && (message.role === 'user' || message.role === 'assistant') &&
+        typeof message.text === 'string' && typeof message.id === 'string'
+      ) : [];
+    } catch { return []; }
+  });
+  const [loadedStorageKey, setLoadedStorageKey] = useState(storageKey);
   const [sending, setSending] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (loadedStorageKey === storageKey) return;
+    let restored: ChatMessage[] = [];
+    try {
+      const saved = window.localStorage.getItem(storageKey);
+      const parsed = saved ? JSON.parse(saved) : [];
+      if (Array.isArray(parsed)) {
+        restored = parsed.filter((message: any) =>
+          message && (message.role === 'user' || message.role === 'assistant') &&
+          typeof message.text === 'string' && typeof message.id === 'string'
+        );
+      }
+    } catch {}
+    setMessages(restored);
+    setLoadedStorageKey(storageKey);
+  }, [loadedStorageKey, storageKey]);
+
+  useEffect(() => {
+    if (loadedStorageKey !== storageKey) return;
+    try {
+      window.localStorage.setItem(storageKey, JSON.stringify(messages));
+    } catch (storageError) {
+      console.warn('تعذر حفظ سجل الشات القانوني محلياً:', storageError);
+    }
+  }, [loadedStorageKey, messages, storageKey]);
 
   if (!currentResult.trim()) return null;
 
