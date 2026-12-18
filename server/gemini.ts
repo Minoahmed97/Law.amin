@@ -222,6 +222,7 @@ async function runWithKeyAndModelPool(params: {
           keyIndexUsed: keyIndex,
         };
       } catch (err) {
+        if (params.abortSignal?.aborted) throw err;
         lastError = err;
         const errorValue = err as { status?: number; code?: string; message?: string };
         console.error('[GEMINI_REQUEST_ERROR]', {
