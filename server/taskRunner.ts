@@ -19,6 +19,9 @@ import {
   type ServerTaskType,
   type TaskStepItem,
 } from './storage.ts';
+import { buildFactCompletenessLedger, auditFactCompleteness, formatFactCompletenessLedger } from './legalFactsCompleteness.ts';
+import { prepareLegalStrategy } from './legalStrategy.ts';
+import { inspectGeneratedArabicText } from './qualityGuard.ts';
 
 const cancelledTaskIds = new Set<string>();
 const activeTaskControllers = new Map<string, AbortController>();
@@ -97,7 +100,7 @@ function buildRefutationPrompt(payload: Record<string, unknown>): string {
   const requests = String(payload.requests || '');
   const caseSummary = String(payload.caseSummary || '');
 
-  return `قم بإعداد تفنيد قانوني تحليلي شامل ومتقن وفقاً للقانون المصري وأحكام القضاء المصري المستقرة.
+  return `[ملف الاستراتيجية القانونية]\n${strategy.context}\n\n${factLedger}\n\nقم بإعداد تفنيد قانوني تحليلي شامل ومتقن وفقاً للقانون المصري وأحكام القضاء المصري المستقرة.
 
 ${caseSummary ? `ملخص ما سبق في ملف القضية المتداولة (للبناء عليه دون تضخم):\n${caseSummary}\n\n` : ''}الوقائع والمستندات المستخرجة:
 ${facts}
@@ -139,7 +142,7 @@ function buildDraftingPrompt(payload: Record<string, unknown>): string {
     : '';
 
   if (mode === 'refutation') {
-    return `أنت مكلف بتنفيذ الصياغة القانونية النهائية التامة عبر **مسار التفنيد**.
+    return `[ملف الاستراتيجية القانونية]\n${strategy.context}\n\n${factLedger}\n\nأنت مكلف بتنفيذ الصياغة القانونية النهائية التامة عبر **مسار التفنيد**.
 التزم التزاماً حرفياً بنوع العمل القانوني والرسالة الموجّهة والوقائع والطلبات الواردة من التفنيد كما هي، دون إعادة تحليل أو فتح القضية من جديد أو تغيير مسارها.
 ${styleBlock}${summaryBlock}
 نوع العمل القانوني المحدد من التفنيد: ${workType}
@@ -159,7 +162,7 @@ ${requests || 'وفق ما انتهت إليه رسالة التوجيه في ا
 اكتب المستند القضائي كاملاً جاهزاً للاستخدام والمراجعة في المحاكم المصرية، مع الالتزام الكامل بعدم اختلاق أي وقائع أو أرقام مواد غير متأكد منها، ودون إضافة ترويسة مكتب.`;
   }
 
-  return `أنت مكلف بإعداد صياغة قانونية كاملة عبر **مسار الصياغة الحرة** وفق القانون المصري وأصول الصياغة القضائية المصرية.
+  return `[ملف الاستراتيجية القانونية]\n${strategy.context}\n\n${factLedger}\n\nأنت مكلف بإعداد صياغة قانونية كاملة عبر **مسار الصياغة الحرة** وفق القانون المصري وأصول الصياغة القضائية المصرية.
 ${styleBlock}${summaryBlock}
 نوع العمل القضائي المطلوب: ${workType || 'مذكرة / مستند قانوني مناسب للوقائع'}
 
@@ -471,8 +474,15 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
 
       const parsed = parseRefutationSections(task.partialText);
       task.status = 'completed';
+      const factAudit = auditFactCompleteness(
+        [{ label: 'الوقائع والمستندات المقدمة', text: String(task.payload.facts || '') }],
+        parsed.analysis
+      );
+      const qualityIssues = inspectGeneratedArabicText(parsed.analysis);
       task.result = {
         analysis: parsed.analysis,
+        factAudit,
+        qualityIssues,
         workType: parsed.workType,
         draftingPrompt: parsed.draftingPrompt,
         modelUsed: res.modelUsed,
@@ -519,8 +529,15 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
 
       const finalText = cleanCompletionMarker(task.partialText);
       task.status = 'completed';
+      const factAudit = auditFactCompleteness(
+        [{ label: 'الوقائع والمستندات المقدمة', text: String(task.payload.facts || '') }],
+        finalText
+      );
+      const qualityIssues = inspectGeneratedArabicText(finalText);
       task.result = {
         draftText: finalText,
+        factAudit,
+        qualityIssues,
         workType: String(task.payload.workType || ''),
         modelUsed: res.modelUsed,
       };
