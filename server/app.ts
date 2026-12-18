@@ -15,6 +15,7 @@ import {
   verifyLoginCredentials,
 } from './auth.ts';
 import {
+  getConfiguredAuthCredentials,
   getExecutionConfig,
   getGeneralKeys,
   getGeneralModels,
@@ -145,6 +146,10 @@ export function createApp() {
   });
 
   app.post('/api/auth/login', (req, res) => {
+    if (process.env.VERCEL === '1' && !getConfiguredAuthCredentials().configured) {
+      res.status(503).json({ error: 'بيانات دخول المدير غير مضبوطة. أضف APP_USERNAME وAPP_PASSWORD إلى متغيرات بيئة Vercel.' });
+      return;
+    }
     if (!isSessionSigningConfigured()) {
       res.status(503).json({ error: 'تسجيل الدخول متوقف مؤقتاً: SESSION_SECRET غير مضبوط على الخادم' });
       return;
@@ -167,6 +172,10 @@ export function createApp() {
   });
 
   app.post('/api/auth/claim', (req, res) => {
+    if (process.env.VERCEL === '1') {
+      res.status(503).json({ error: 'إنشاء المدير من التخزين المؤقت غير متاح على Vercel. اضبط APP_USERNAME وAPP_PASSWORD من إعدادات البيئة.' });
+      return;
+    }
     if (!isSessionSigningConfigured()) {
       res.status(503).json({ error: 'لا يمكن إنشاء حساب المدير قبل ضبط SESSION_SECRET على الخادم' });
       return;
