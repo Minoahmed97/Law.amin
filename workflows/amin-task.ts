@@ -1,0 +1,129 @@
+import { createHook, getWritable } from 'workflow';
+import {
+  executeTaskNextStep,
+  type TaskStepInputData,
+} from '../server/taskRunner.ts';
+import type { ServerTask } from '../server/storage.ts';
+
+interface OcrWorkflowInput extends TaskStepInputData {
+  taskId: string;
+}
+
+function isTerminal(status: ServerTask['status']): boolean {
+  return status === 'completed' || status === 'failed' || status === 'cancelled';
+}
+
+async function publishTaskSnapshot(task: ServerTask): Promise<void> {
+  'use step';
+  const writer = getWritable<ServerTask>().getWriter();
+  try {
+    await writer.write(task);
+  } finally {
+    writer.releaseLock();
+  }
+}
+
+async function executeAndPublish(
+  task: ServerTask,
+  input?: TaskStepInputData,
+): Promise<ServerTask> {
+  'use step';
+  const updated = await executeTaskNextStep(task, input);
+  const writer = getWritable<ServerTask>().getWriter();
+  try {
+    await writer.write(updated);
+  } finally {
+    writer.releaseLock();
+  }
+  return updated;
+}
+
+/**
+ * Each Gemini call is an independent durable step. OCR image bytes arrive
+ * through a durable hook one document/page at a time; original files remain
+ * in the browser's IndexedDB and are not stored as workflow inputs.
+ */
+export async function runAminTaskWorkflow(
+  initialTask: ServerTask,
+  hookToken?: string,
+): Promise<ServerTask> {
+  'use workflow';
+
+  let task = initialTask;
+  await publishTaskSnapshot(task);
+
+  if (task.type !== 'ocr_batch') {
+    while (!isTerminal(task.status)) {
+      task = await executeAndPublish(task);
+    }
+    return task;
+  }
+
+  const pendingStepIds = task.steps
+    .filter((step) => step.status === 'pending')
+    .map((step) => step.id);
+
+  if (pendingStepIds.length === 0) {
+    while (!isTerminal(task.status)) {
+      task = await executeAndPublish(task);
+    }
+    return task;
+  }
+
+  if (!hookToken) {
+    throw new Error('تعذر إنشاء قناة استكمال ملفات OCR');
+  }
+
+  using hook = createHook<OcrWorkflowInput>({ token: hookToken });
+  const conflict = await hook.getConflict();
+  if (conflict) {
+    return (await conflict.returnValue) as ServerTask;
+  }
+
+  const acceptedStepIds = new Set<string>();
+
+  while (
+    acceptedStepIds.size < pendingStepIds.length &&
+    !isTerminal(task.status)
+  ) {
+    const input = await hook;
+    if (input.taskId !== task.id) continue;
+    if (!pendingStepIds.includes(input.stepId)) continue;
+    if (acceptedStepIds.has(input.stepId)) continue;
+
+    const expectedStepId = pendingStepIds.find(
+      (stepId) => !acceptedStepIds.has(stepId),
+    );
+    if (input.stepId !== expectedStepId) {
+      throw new Error('ترتيب ملفات OCR لا يطابق ترتيب المهمة');
+    }
+
+    const stepInput: TaskStepInputData = {
+      stepId: input.stepId,
+      base64Data: input.base64Data,
+      mimeType: input.mimeType,
+    };
+
+    while (!isTerminal(task.status)) {
+      const currentStep = task.steps.find((step) => step.id === input.stepId);
+      if (!currentStep || currentStep.status === 'completed' || currentStep.status === 'failed') {
+        break;
+      }
+
+      task = await executeAndPublish(task, stepInput);
+
+      const updatedStep = task.steps.find((step) => step.id === input.stepId);
+      if (!updatedStep || updatedStep.status !== 'running') {
+        break;
+      }
+    }
+
+    acceptedStepIds.add(input.stepId);
+  }
+
+  while (!isTerminal(task.status)) {
+    task = await executeAndPublish(task);
+  }
+
+  return task;
+}
