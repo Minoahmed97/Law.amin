@@ -87,6 +87,16 @@ export interface LegalCase {
   refutationAnalysis: string;
   refutationWorkType: string;
   refutationDraftingPrompt: string;
+  refutationFactAudit?: {
+    checked: number; found: number; coveragePercent: number;
+    missing: Array<{ source: string; kind: string; value: string }>;
+  };
+  refutationQualityIssues?: string[];
+  draftFactAudit?: {
+    checked: number; found: number; coveragePercent: number;
+    missing: Array<{ source: string; kind: string; value: string }>;
+  };
+  draftQualityIssues?: string[];
   draftText: string;
   draftWorkType: string;
   summaryReport: string;
