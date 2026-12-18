@@ -7,8 +7,15 @@ const EPHEMERAL_SECRET = crypto.randomBytes(32).toString('hex');
 const SESSION_COOKIE_NAME = 'amin_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-function getSigningSecret(): string {
-  return (process.env.SESSION_SECRET || '').trim() || EPHEMERAL_SECRET;
+function getSigningSecret(): string | null {
+  const configured = (process.env.SESSION_SECRET || '').trim();
+  // A per-instance fallback is acceptable only for local development. On Vercel,
+  // every function instance must use the same explicitly configured signing key.
+  return configured || (process.env.VERCEL === '1' ? null : EPHEMERAL_SECRET);
+}
+
+export function isSessionSigningConfigured(): boolean {
+  return Boolean(getSigningSecret());
 }
 
 function sha256Equal(a: string, b: string): boolean {
@@ -18,12 +25,14 @@ function sha256Equal(a: string, b: string): boolean {
 }
 
 function signSessionToken(username: string): string {
+  const secret = getSigningSecret();
+  if (!secret) throw new Error('متغير SESSION_SECRET غير مضبوط على الخادم');
   const payload = Buffer.from(
     JSON.stringify({ u: username, exp: Date.now() + SESSION_TTL_MS }),
     'utf-8'
   ).toString('base64url');
   const sig = crypto
-    .createHmac('sha256', getSigningSecret())
+    .createHmac('sha256', secret)
     .update(payload)
     .digest('base64url');
   return `${payload}.${sig}`;
@@ -34,8 +43,11 @@ export function verifySessionToken(token: string | undefined): { valid: boolean;
   const [payload, sig] = token.split('.');
   if (!payload || !sig) return { valid: false };
 
+  const secret = getSigningSecret();
+  if (!secret) return { valid: false };
+
   const expectedSig = crypto
-    .createHmac('sha256', getSigningSecret())
+    .createHmac('sha256', secret)
     .update(payload)
     .digest('base64url');
 
@@ -113,6 +125,7 @@ export function getAuthStatus(req: Request) {
     username: verified.username || null,
     envConfigured: envAuth.configured,
     needsFirstRunClaim: !envAuth.configured && !claimed,
+    sessionSecretConfigured: isSessionSigningConfigured(),
   };
 }
 
@@ -134,6 +147,9 @@ export function verifyLoginCredentials(username: string, password: string): bool
 }
 
 export function claimFirstRunAdmin(username: string, password: string): boolean {
+  if (!isSessionSigningConfigured()) {
+    throw new Error('يجب ضبط SESSION_SECRET على الخادم قبل إنشاء حساب المدير');
+  }
   const envAuth = getConfiguredAuthCredentials();
   if (envAuth.configured) return false;
   if (getClaimedAdmin()) return false;
