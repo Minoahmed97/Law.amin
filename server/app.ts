@@ -95,8 +95,15 @@ export function createApp() {
 
   // Admin-only live connectivity test. Never returns API keys or raw credentials.
   app.post('/api/diagnostics/gemini', requireAuth, async (_req, res) => {
+    const startedAt = Date.now();
+    console.info('[GEMINI_DIAGNOSTICS_START]', { at: new Date().toISOString() });
     try {
       const results = await runGeminiConnectionDiagnostics();
+      console.info('[GEMINI_DIAGNOSTICS_COMPLETE]', {
+        elapsedMs: Date.now() - startedAt,
+        totalChecks: results.length,
+        successfulChecks: results.filter((item) => item.success).length,
+      });
       const general = results.filter((item) => item.pool === 'general');
       const vision = results.filter((item) => item.pool === 'vision');
       res.json({
@@ -112,7 +119,11 @@ export function createApp() {
           results: vision,
         },
       });
-    } catch {
+    } catch (err) {
+      console.error('[GEMINI_DIAGNOSTICS_ERROR]', {
+        elapsedMs: Date.now() - startedAt,
+        message: err instanceof Error ? err.message.slice(0, 250) : 'Unknown error',
+      });
       res.status(500).json({ error: 'تعذر إكمال اختبار اتصال Gemini' });
     }
   });
@@ -274,10 +285,29 @@ export function createApp() {
     }
 
     inFlightSteps.add(taskId);
+    const stepStartedAt = Date.now();
+    console.info('[AI_TASK_STEP_RECEIVED]', {
+      taskId,
+      taskType: existing.type,
+      status: existing.status,
+      currentStepIndex: existing.currentStepIndex,
+      at: new Date().toISOString(),
+    });
     try {
       const updated = await executeTaskNextStep(taskId);
+      console.info('[AI_TASK_STEP_FINISHED]', {
+        taskId,
+        taskType: updated.type,
+        status: updated.status,
+        elapsedMs: Date.now() - stepStartedAt,
+      });
       res.json({ task: updated });
     } catch (err) {
+      console.error('[AI_TASK_STEP_ROUTE_ERROR]', {
+        taskId,
+        elapsedMs: Date.now() - stepStartedAt,
+        message: err instanceof Error ? err.message.slice(0, 300) : 'Unknown error',
+      });
       res.status(500).json({
         error: err instanceof Error ? err.message : 'خطأ في تنفيذ خطوة المهمة',
       });
