@@ -234,7 +234,7 @@ export async function prepareUploadedFiles(
     } else if (lowerName.endsWith('.txt')) {
       const text = (await file.text()).trim();
       if (text) {
-        localExtractedTexts.push({ documentId, documentName: file.name, name: file.name, text, kind: 'word' });
+        localExtractedTexts.push({ documentId, documentName: file.name, localFileId, name: file.name, text, kind: 'word' });
       }
     }
   }
