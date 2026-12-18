@@ -74,47 +74,65 @@ export const RefutationView: React.FC<RefutationViewProps> = ({
         t.status === 'continuing')
   );
 
-  // Sync completed OCR task text into case facts (survives page Refresh!)
+  // Apply every saved OCR result, including successful files from a partially failed batch.
+  // Rebuild from per-file steps when the aggregate result is missing.
   useEffect(() => {
-    const completedOcr = tasks.find(
-      (t) =>
-        t.type === 'ocr_batch' &&
-        t.caseId === activeCase.id &&
-        t.payload?.target === 'refutation' &&
-        t.status === 'completed' &&
-        !appliedTaskIdsRef.current.has(t.id)
-    );
-    if (!completedOcr) return;
+    const candidates = tasks
+      .filter(
+        (t) =>
+          t.type === 'ocr_batch' &&
+          t.caseId === activeCase.id &&
+          t.payload?.target === 'refutation' &&
+          !appliedTaskIdsRef.current.has(t.id)
+      )
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 
-    appliedTaskIdsRef.current.add(completedOcr.id);
-    const extracted = String(completedOcr.result?.extractedText || '').trim();
-    if (!extracted) return;
+    for (const ocrTask of candidates) {
+      const extracted = String(ocrTask.result?.extractedText || '').trim() ||
+        ocrTask.steps
+          .filter((step) => step.status === 'completed' && step.extractedText?.trim())
+          .map((step) => `--- ${step.label} ---\n${step.extractedText!.trim()}`)
+          .join('\n\n')
+          .trim();
 
-    const newDocs: UploadedDocMeta[] = completedOcr.steps
-      .filter((s) => s.extractedText)
-      .map((s) => ({
-        id: s.id,
-        name: s.label,
-        kind: 'image',
-        extractedText: s.extractedText || '',
-        createdAt: new Date().toISOString(),
-      }));
+      // Do not mark an empty task as applied: a later refresh may recover its saved steps.
+      if (!extracted) continue;
 
-    onUpdateCase((prev) => ({
-      ...prev,
-      facts: prev.facts ? `${prev.facts}\n\n${extracted}` : extracted,
-      uploadedFiles: [...prev.uploadedFiles, ...newDocs],
-      history: [
-        ...prev.history,
-        {
-          id: `h_${Date.now()}`,
-          timestamp: new Date().toISOString(),
-          kind: 'ocr',
-          title: 'استخراج نصوص مستندات التفنيد',
-          summarySnippet: `تم استخراج نصوص ${newDocs.length} ملف/صفحة عبر مسار الصور.`,
-        },
-      ],
-    }));
+      const newDocs: UploadedDocMeta[] = ocrTask.steps
+        .filter((step) => step.status === 'completed' && step.extractedText?.trim())
+        .map((step) => ({
+          id: step.id,
+          name: step.label,
+          kind: 'image',
+          extractedText: step.extractedText || '',
+          createdAt: ocrTask.updatedAt || new Date().toISOString(),
+        }));
+
+      appliedTaskIdsRef.current.add(ocrTask.id);
+      onUpdateCase((prev) => {
+        const existingIds = new Set(prev.uploadedFiles.map((file) => file.id));
+        const unseenDocs = newDocs.filter((file) => !existingIds.has(file.id));
+        if (unseenDocs.length === 0) return prev;
+        const unseenText = unseenDocs
+          .map((file) => `--- ${file.name} ---\n${file.extractedText}`)
+          .join('\n\n');
+        return {
+          ...prev,
+          facts: prev.facts ? `${prev.facts}\n\n${unseenText}` : unseenText,
+          uploadedFiles: [...prev.uploadedFiles, ...unseenDocs],
+          history: [
+            ...prev.history,
+            {
+              id: `h_${ocrTask.id}`,
+              timestamp: new Date().toISOString(),
+              kind: 'ocr',
+              title: 'استخراج نصوص مستندات التفنيد',
+              summarySnippet: `تم حفظ نصوص ${unseenDocs.length} ملف/صفحة من مسار الصور.`,
+            },
+          ],
+        };
+      });
+    }
   }, [tasks, activeCase.id, onUpdateCase]);
 
   // Sync completed Refutation task result into case (survives page Refresh!)
