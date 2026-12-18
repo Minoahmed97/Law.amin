@@ -250,11 +250,19 @@ function buildChatActionPrompt(payload: Record<string, unknown>): {
   const currentResult = String(payload.currentResult || '');
   const userMessage = String(payload.userMessage || '');
   const facts = String(payload.facts || '');
+  const strategy = prepareLegalStrategy({
+    task: 'refinement',
+    facts,
+    priorAnalysis: contextType === 'refutation' ? currentResult : '',
+    priorDraft: contextType === 'draft' ? currentResult : '',
+    customInstructions: userMessage,
+  });
+  const strategyContext = `[سياق الاستراتيجية القانونية للمحادثة]\n${strategy.context}\n\n`;
 
   if (actionMode === 'edit') {
     return {
       mode: 'edit',
-      prompt: `لديك النص القانوني الحالي (${contextType === 'refutation' ? 'نتيجة التفنيد' : 'الصياغة القانونية'}):
+      prompt: `${strategyContext}لديك النص القانوني الحالي (${contextType === 'refutation' ? 'نتيجة التفنيد' : 'الصياغة القانونية'}):
 """
 ${currentResult}
 """
@@ -273,7 +281,7 @@ ${currentResult}
   if (actionMode === 'extract') {
     return {
       mode: 'extract',
-      prompt: `لديك النص القانوني التالي:
+      prompt: `${strategyContext}لديك النص القانوني التالي:
 """
 ${currentResult}
 """
@@ -287,7 +295,7 @@ ${currentResult}
 
   return {
     mode: 'qa',
-    prompt: `أنت تجيب عن سؤال المحامي حول النتيجة أو القضية استناداً إلى النص التالي والوقائع المقدمة فقط دون اختلاق وقائع أو مواد غير متأكد منها:
+    prompt: `${strategyContext}أنت تجيب عن سؤال المحامي حول النتيجة أو القضية استناداً إلى النص التالي والوقائع المقدمة فقط دون اختلاق وقائع أو مواد غير متأكد منها:
 
 النتيجة الحالية:
 """
