@@ -315,24 +315,24 @@ export function useBackgroundTasks(
       await updateTaskLocally(task);
 
       for (const input of stepInputs) {
-      if (!task.workflowHookToken) {
-        throw new Error('لم يستلم التطبيق رمز استكمال مهمة OCR من الخادم');
-      }
-      await apiFetch<{ ok: boolean; runId: string }>(`/api/tasks/${task.id}/input`, {
-        method: 'POST',
-        body: JSON.stringify({
-          hookToken: task.workflowHookToken,
-          stepId: input.stepId,
-          base64Data: input.base64Data,
-          mimeType: input.mimeType,
-        }),
-      });
-      task = {
-        ...task,
-        steps: task.steps.map((step) =>
-          step.id === input.stepId ? { ...step, inputSubmitted: true } : step,
-        ),
-      };
+        if (!task.workflowHookToken) {
+          throw new Error('لم يستلم التطبيق رمز استكمال مهمة OCR من الخادم');
+        }
+        await apiFetch<{ ok: boolean; runId: string }>(`/api/tasks/${task.id}/input`, {
+          method: 'POST',
+          body: JSON.stringify({
+            hookToken: task.workflowHookToken,
+            stepId: input.stepId,
+            base64Data: input.base64Data,
+            mimeType: input.mimeType,
+          }),
+        });
+        task = {
+          ...task,
+          steps: task.steps.map((step) =>
+            step.id === input.stepId ? { ...step, inputSubmitted: true } : step,
+          ),
+        };
         await updateTaskLocally(task);
       }
     } finally {
@@ -361,7 +361,6 @@ export function useBackgroundTasks(
   }, [tasks, updateTaskLocally]);
 
   const removeTask = useCallback(async (id: string) => {
-    const task = tasks.find((item) => item.id === id) || (await listLocalTasks()).find((item) => item.id === id);
     await deleteLocalTask(id);
     setTasks((previous) => previous.filter((item) => item.id !== id));
     await apiFetch(`/api/tasks/${id}`, { method: 'DELETE' }).catch(() => {});
