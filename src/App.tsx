@@ -171,6 +171,36 @@ export default function App() {
     notifications.notifyTaskComplete
   );
 
+  // Open the originating case/workspace when a background push notification is clicked.
+  useEffect(() => {
+    if (!authStatus?.authenticated || typeof window === 'undefined') return;
+    const taskId = new URLSearchParams(window.location.search).get('task');
+    if (!taskId) return;
+
+    const task = tasks.find((item) => item.id === taskId);
+    if (!task) return;
+    if (
+      task.caseId &&
+      cases.length > 0 &&
+      !cases.some((legalCase) => legalCase.id === task.caseId)
+    ) {
+      return;
+    }
+
+    if (task.caseId) {
+      setActiveCaseIdState(task.caseId);
+      void setActiveCaseId(task.caseId);
+    }
+
+    const draftingTask =
+      task.type === 'drafting' ||
+      (task.type === 'ocr_batch' && task.payload?.target === 'drafting');
+    setActiveTab(draftingTask ? 'drafting' : task.type === 'case_summary' ? 'cases' : 'refutation');
+
+    const cleanUrl = `${window.location.pathname}${window.location.hash}`;
+    window.history.replaceState({}, '', cleanUrl);
+  }, [authStatus?.authenticated, tasks, cases]);
+
   // Hydrate all 100% local IndexedDB stores on mount
   useEffect(() => {
     if (hydratedRef.current) return;
