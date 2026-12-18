@@ -77,6 +77,38 @@ export function useNotifications(vapidPublicKey: string | null, vapidEnabled: bo
     return true;
   }, [vapidEnabled, vapidPublicKey]);
 
+  const testPushNotification = useCallback(async () => {
+    if (!vapidEnabled || !('serviceWorker' in navigator)) {
+      setStatusMessage('إشعارات الدفع في الخلفية غير مهيأة على الخادم.');
+      return false;
+    }
+    try {
+      const registration = await navigator.serviceWorker.ready;
+      const subscription = await registration.pushManager.getSubscription();
+      const json = subscription?.toJSON();
+      if (!json?.endpoint || !json.keys?.p256dh || !json.keys?.auth) {
+        setStatusMessage('فعّل الاشتراك في إشعارات الخلفية أولاً.');
+        return false;
+      }
+      const result = await apiFetch<{ sent: number; configured: boolean }>('/api/push/test', {
+        method: 'POST',
+        body: JSON.stringify({
+          pushSubscription: {
+            endpoint: json.endpoint,
+            keys: { p256dh: json.keys.p256dh, auth: json.keys.auth },
+          },
+        }),
+      });
+      setStatusMessage(result.sent > 0
+        ? 'تم إرسال إشعار التجربة بنجاح.'
+        : 'تعذر إرسال إشعار التجربة؛ راجع إعدادات VAPID واشتراك المتصفح.');
+      return result.sent > 0;
+    } catch {
+      setStatusMessage('تعذر إرسال إشعار التجربة من الخادم.');
+      return false;
+    }
+  }, [vapidEnabled]);
+
   const notifyTaskComplete = useCallback(async (title: string, body: string) => {
     if (typeof Notification === 'undefined' || Notification.permission !== 'granted') {
       return;
@@ -106,5 +138,6 @@ export function useNotifications(vapidPublicKey: string | null, vapidEnabled: bo
     clearStatusMessage: () => setStatusMessage(null),
     requestNotificationPermission,
     notifyTaskComplete,
+    testPushNotification,
   };
 }
