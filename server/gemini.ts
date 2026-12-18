@@ -428,6 +428,8 @@ async function testGeminiRequest(
   model: string,
   pool: 'general' | 'vision'
 ): Promise<void> {
+  // Bound the complete diagnostic, including reading the streamed response.
+  // Timing out only the initial create() call can leave a stalled stream hanging.
   const ai = createClient(apiKey, 9000);
   const input = pool === 'general'
     ? 'Reply with exactly: GEMINI_CONNECTION_OK'
@@ -444,26 +446,14 @@ async function testGeminiRequest(
       ];
 
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
-  let timedOut = false;
-  try {
-    const stream = await Promise.race([
-      ai.interactions.create({
-        model,
-        input: input as never,
-        generation_config: { thinking_level: 'low' },
-        stream: true,
-        store: false,
-      }),
-      new Promise<never>((_, reject) => {
-        timeoutId = setTimeout(() => {
-          timedOut = true;
-          reject(new Error('انتهت مهلة فتح اتصال Gemini بعد 9 ثوانٍ'));
-        }, 9000);
-      }),
-    ]);
-
-    if (timeoutId) clearTimeout(timeoutId);
-    timeoutId = undefined;
+  const diagnostic = (async () => {
+    const stream = await ai.interactions.create({
+      model,
+      input: input as never,
+      generation_config: { thinking_level: 'low' },
+      stream: true,
+      store: false,
+    });
 
     let receivedText = false;
     for await (const event of stream) {
@@ -474,11 +464,18 @@ async function testGeminiRequest(
     if (!receivedText) {
       throw new Error('فتح الاتصال مع Gemini، لكن لم تصل استجابة نصية');
     }
-  } catch (err) {
-    if (timedOut) {
-      throw new Error('انتهت مهلة فتح اتصال Gemini بعد 9 ثوانٍ');
-    }
-    throw err;
+  })();
+
+  try {
+    await Promise.race([
+      diagnostic,
+      new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(
+          () => reject(new Error('انتهت مهلة اختبار اتصال Gemini بعد 9 ثوانٍ')),
+          9000,
+        );
+      }),
+    ]);
   } finally {
     if (timeoutId) clearTimeout(timeoutId);
   }
