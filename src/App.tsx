@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   Bell,
   BookOpen,
   FileEdit,
@@ -14,6 +15,7 @@ import { CasesView } from './components/CasesView';
 import { DraftingView } from './components/DraftingView';
 import { EditorView } from './components/EditorView';
 import { LoginScreen } from './components/LoginScreen';
+import { GeminiDiagnostics } from './components/GeminiDiagnostics';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { RefutationView } from './components/RefutationView';
 import { VaultView } from './components/VaultView';
@@ -113,6 +115,7 @@ export default function App() {
     createInitialEditorState
   );
   const [showNotifDrawer, setShowNotifDrawer] = useState(false);
+  const [showGeminiDiagnostics, setShowGeminiDiagnostics] = useState(false);
   const [isOnline, setIsOnline] = useState(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -375,6 +378,14 @@ export default function App() {
             <PWAInstallButton />
             <button
               type="button"
+              onClick={() => setShowGeminiDiagnostics(true)}
+              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-semibold text-[#0F2942] hover:bg-[#F1F5F9] cursor-pointer whitespace-nowrap"
+            >
+              <Activity className="w-4 h-4" />
+              <span>فحص Gemini</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setShowNotifDrawer(true)}
               className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-semibold text-[#0F2942] hover:bg-[#F1F5F9] cursor-pointer whitespace-nowrap"
             >
@@ -590,6 +601,10 @@ export default function App() {
         <div className="no-print fixed bottom-20 md:bottom-4 left-4 z-50 rounded-lg bg-[#D97706] px-3.5 py-2 text-xs font-semibold text-white shadow-md">
           وضع عدم الاتصال — يتم استخدام البيانات المحفوظة محلياً
         </div>
+      )}
+
+      {showGeminiDiagnostics && (
+        <GeminiDiagnostics onClose={() => setShowGeminiDiagnostics(false)} />
       )}
 
       {/* Notifications & Background Web Push Setup Modal */}
