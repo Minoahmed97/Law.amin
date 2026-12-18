@@ -356,26 +356,33 @@ export async function runGeneralTextStep(params: {
 }
 
 
+export interface GeminiModelDiagnostic {
+  model: string;
+  success: boolean;
+  durationMs: number;
+  statusCode?: number;
+  error?: string;
+}
+
 export interface GeminiDiagnosticResult {
   pool: 'general' | 'vision';
   keyLabel: string;
   success: boolean;
   modelUsed: string | null;
   durationMs: number;
-  statusCode?: number;
-  error?: string;
+  models: GeminiModelDiagnostic[];
 }
 
 function diagnosticError(err: unknown): { statusCode?: number; message: string } {
-  const value = err as { status?: number; code?: string; message?: string };
-  const statusCode = Number.isFinite(Number(value?.status)) ? Number(value.status) : undefined;
-  const raw = String(value?.message || value?.code || 'تعذر الاتصال بخدمة Gemini');
+  const value = err as { status?: number; code?: string; message?: string; error?: { status?: number; code?: string; message?: string } };
+  const statusCode = Number(value?.status ?? value?.error?.status);
+  const raw = String(value?.message || value?.error?.message || value?.code || 'تعذر الاتصال بخدمة Gemini');
   const safe = raw
-    .replace(/AIza[\w-]{20,}/g, '[مخفي]')
-    .replace(/key=[^&\s]+/gi, 'key=[مخفي]')
-    .replace(/https?:\/\/[^\s]+/g, '[رابط محذوف]')
+    .replace(/AIza[\\w-]{20,}/g, '[مخفي]')
+    .replace(/key=[^&\\s]+/gi, 'key=[مخفي]')
+    .replace(/https?:\\/\\/[^\\s]+/g, '[رابط محذوف]')
     .slice(0, 180);
-  return { statusCode, message: safe };
+  return { ...(Number.isFinite(statusCode) && statusCode > 0 ? { statusCode } : {}), message: safe };
 }
 
 async function testGeminiRequest(
@@ -399,6 +406,7 @@ async function testGeminiRequest(
       ];
 
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
   try {
     const stream = await Promise.race([
       ai.interactions.create({
@@ -409,12 +417,15 @@ async function testGeminiRequest(
         store: false,
       }),
       new Promise<never>((_, reject) => {
-        timeoutId = setTimeout(
-          () => reject(new Error('انتهت مهلة اختبار اتصال Gemini بعد 9 ثوانٍ')),
-          9000
-        );
+        timeoutId = setTimeout(() => {
+          timedOut = true;
+          reject(new Error('انتهت مهلة فتح اتصال Gemini بعد 9 ثوانٍ'));
+        }, 9000);
       }),
     ]);
+
+    if (timeoutId) clearTimeout(timeoutId);
+    timeoutId = undefined;
 
     let receivedText = false;
     for await (const event of stream) {
@@ -423,8 +434,13 @@ async function testGeminiRequest(
       }
     }
     if (!receivedText) {
-      throw new Error('وصل الاتصال إلى Gemini لكن لم يرجع أي نص في الاستجابة التجريبية');
+      throw new Error('فتح الاتصال مع Gemini، لكن لم تصل استجابة نصية');
     }
+  } catch (err) {
+    if (timedOut) {
+      throw new Error('انتهت مهلة فتح اتصال Gemini بعد 9 ثوانٍ');
+    }
+    throw err;
   } finally {
     if (timeoutId) clearTimeout(timeoutId);
   }
@@ -432,48 +448,46 @@ async function testGeminiRequest(
 
 export async function runGeminiConnectionDiagnostics(): Promise<GeminiDiagnosticResult[]> {
   const pools = [
-    {
-      pool: 'general' as const,
-      keys: getGeneralKeys(),
-      models: getGeneralModels(),
-    },
-    {
-      pool: 'vision' as const,
-      keys: getVisionKeys(),
-      models: getVisionModels(),
-    },
+    { pool: 'general' as const, keys: getGeneralKeys(), models: getGeneralModels() },
+    { pool: 'vision' as const, keys: getVisionKeys(), models: getVisionModels() },
   ];
 
   const checks = pools.flatMap(({ pool, keys, models }) =>
     keys.map(async (key, index): Promise<GeminiDiagnosticResult> => {
       const startedAt = Date.now();
-      let lastError: { statusCode?: number; message: string } = {
-        message: 'لم تنجح أي محاولة اتصال',
-      };
+      const modelResults: GeminiModelDiagnostic[] = [];
 
+      // Test every configured model independently; never label a key invalid
+      // merely because one model timed out.
       for (const model of models) {
+        const modelStartedAt = Date.now();
         try {
           await testGeminiRequest(key, model, pool);
-          return {
-            pool,
-            keyLabel: `مفتاح ${index + 1}`,
+          modelResults.push({
+            model,
             success: true,
-            modelUsed: model,
-            durationMs: Date.now() - startedAt,
-          };
+            durationMs: Date.now() - modelStartedAt,
+          });
         } catch (err) {
-          lastError = diagnosticError(err);
+          const failure = diagnosticError(err);
+          modelResults.push({
+            model,
+            success: false,
+            durationMs: Date.now() - modelStartedAt,
+            ...(failure.statusCode ? { statusCode: failure.statusCode } : {}),
+            error: failure.message,
+          });
         }
       }
 
+      const firstSuccess = modelResults.find((item) => item.success);
       return {
         pool,
         keyLabel: `مفتاح ${index + 1}`,
-        success: false,
-        modelUsed: null,
+        success: Boolean(firstSuccess),
+        modelUsed: firstSuccess?.model || null,
         durationMs: Date.now() - startedAt,
-        ...(lastError.statusCode ? { statusCode: lastError.statusCode } : {}),
-        error: lastError.message,
+        models: modelResults,
       };
     })
   );
