@@ -45,10 +45,10 @@ async function compressImageFileToBase64(file: File): Promise<{
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, width, height);
         ctx.drawImage(img, 0, 0, width, height);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+        const dataUrl = includeVisionData ? canvas.toDataURL('image/jpeg', 0.88) : '';
         resolve({
           mimeType: 'image/jpeg',
-          base64Data: dataUrl.split(',')[1] || '',
+          base64Data: includeVisionData ? dataUrl.split(',')[1] || '' : '',
         });
       };
       img.onerror = () => reject(new Error(`تعذر قراءة الصورة: ${file.name}`));
@@ -59,7 +59,7 @@ async function compressImageFileToBase64(file: File): Promise<{
   });
 }
 
-async function processPdfFile(file: File, documentId: string): Promise<{
+async function processPdfFile(file: File, documentId: string, includeVisionData = true): Promise<{
   textPages: Array<{ documentId: string; documentName: string; pageNumber: number; name: string; text: string }>;
   imagePages: Array<{ documentId: string; documentName: string; pageNumber: number; name: string; mimeType: string; base64Data: string }>;
 }> {
@@ -180,7 +180,12 @@ export function groupOcrStepResults(steps: Array<{
   });
 }
 
-export async function prepareUploadedFiles(files: FileList | File[], localFileIds: string[] = []): Promise<PreparedDocumentResult> {
+export async function prepareUploadedFiles(
+  files: FileList | File[],
+  localFileIds: string[] = [],
+  options: { includeVisionData?: boolean } = {},
+): Promise<PreparedDocumentResult> {
+  const includeVisionData = options.includeVisionData !== false;
   const list = Array.from(files);
   const localExtractedTexts: PreparedDocumentResult['localExtractedTexts'] = [];
   const visionImages: PreparedDocumentResult['visionImages'] = [];
@@ -195,7 +200,7 @@ export async function prepareUploadedFiles(files: FileList | File[], localFileId
         localExtractedTexts.push({ documentId, documentName: file.name, localFileId, name: file.name, text, kind: 'word' });
       }
     } else if (lowerName.endsWith('.pdf') || file.type === 'application/pdf') {
-      const pdfRes = await processPdfFile(file, documentId);
+      const pdfRes = await processPdfFile(file, documentId, includeVisionData);
       for (const tp of pdfRes.textPages) {
         localExtractedTexts.push({ documentId, documentName: file.name, localFileId, pageNumber: tp.pageNumber, name: tp.name, text: tp.text, kind: 'pdf_text' });
       }
@@ -213,7 +218,9 @@ export async function prepareUploadedFiles(files: FileList | File[], localFileId
         });
       }
     } else if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp)$/i.test(lowerName)) {
-      const compressed = await compressImageFileToBase64(file);
+      const compressed = includeVisionData
+        ? await compressImageFileToBase64(file)
+        : { mimeType: 'image/jpeg', base64Data: '' };
       visionImages.push({
         documentId,
         documentName: file.name,
