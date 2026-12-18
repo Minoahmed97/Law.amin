@@ -1,11 +1,41 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { apiFetch } from '../lib/api';
-import { deleteLocalTask, listLocalTasks, saveLocalTask } from '../lib/idb';
+import { apiFetch, apiStream } from '../lib/api';
+import {
+  deleteLocalTask,
+  deleteLocalDocumentFile,
+  getLocalDocumentFile,
+  listLocalTasks,
+  saveLocalTask,
+} from '../lib/idb';
+import { prepareUploadedFiles } from '../lib/docExtract';
 import type { ServerTask, ServerTaskType } from '../types';
+
+interface WorkflowStepInput {
+  stepId: string;
+  base64Data: string;
+  mimeType: string;
+}
+
+function isTerminal(task: ServerTask): boolean {
+  return task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled';
+}
+
+function mergeWorkflowSnapshot(current: ServerTask, snapshot: ServerTask): ServerTask {
+  const oldSteps = new Map(current.steps.map((step) => [step.id, step]));
+  return {
+    ...snapshot,
+    workflowRunId: current.workflowRunId || snapshot.workflowRunId,
+    workflowHookToken: current.workflowHookToken || snapshot.workflowHookToken,
+    steps: snapshot.steps.map((step) => ({
+      ...step,
+      inputSubmitted: oldSteps.get(step.id)?.inputSubmitted ?? step.inputSubmitted,
+    })),
+  };
+}
 
 export function useBackgroundTasks(
   authenticated: boolean,
-  onNotifyComplete: (title: string, body: string) => Promise<void>
+  onNotifyComplete: (title: string, body: string) => Promise<void>,
 ) {
   const [tasks, setTasks] = useState<ServerTask[]>([]);
   const notifiedIdsRef = useRef<Set<string>>(new Set());
@@ -16,13 +46,17 @@ export function useBackgroundTasks(
   const mergeAndSetTasks = useCallback(async (serverTasks: ServerTask[]) => {
     const localCached = await listLocalTasks();
     const map = new Map<string, ServerTask>();
-    for (const lt of localCached) map.set(lt.id, lt);
-    for (const st of serverTasks) {
-      map.set(st.id, st);
-      await saveLocalTask(st);
+    for (const localTask of localCached) map.set(localTask.id, localTask);
+    for (const serverTask of serverTasks) {
+      const previous = map.get(serverTask.id);
+      const merged = previous?.workflowRunId
+        ? mergeWorkflowSnapshot(previous, serverTask)
+        : serverTask;
+      map.set(merged.id, merged);
+      await saveLocalTask(merged);
     }
     const merged = Array.from(map.values()).sort((a, b) =>
-      b.updatedAt.localeCompare(a.updatedAt)
+      b.updatedAt.localeCompare(a.updatedAt),
     );
     setTasks(merged);
     return merged;
@@ -41,113 +75,299 @@ export function useBackgroundTasks(
 
   useEffect(() => {
     if (!authenticated) return;
-    // Load local tasks immediately so Refresh never flashes empty
     listLocalTasks().then((cached) => {
       if (cached.length > 0) setTasks(cached);
     });
     void refreshTasks();
   }, [authenticated, refreshTasks]);
 
-  // Sequential task driver: advances active tasks step-by-step (works seamlessly on both Vercel & Express)
-  const driveTask = useCallback(
-    async (initialTask: ServerTask): Promise<ServerTask> => {
-      if (steppingIdsRef.current.has(initialTask.id)) {
-        return initialTask;
+  const updateTaskLocally = useCallback(async (task: ServerTask) => {
+    await saveLocalTask(task);
+    setTasks((previous) => {
+      const others = previous.filter((item) => item.id !== task.id);
+      return [task, ...others].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    });
+  }, []);
+
+  const sendPendingOcrInputs = useCallback(async (initialTask: ServerTask): Promise<ServerTask> => {
+    if (
+      initialTask.type !== 'ocr_batch' ||
+      !initialTask.workflowRunId ||
+      !initialTask.workflowHookToken
+    ) {
+      return initialTask;
+    }
+
+    let current = initialTask;
+    const preparedByLocalId = new Map<string, Awaited<ReturnType<typeof prepareUploadedFiles>>>();
+
+    const pending = current.steps.filter(
+      (step) =>
+        !step.inputSubmitted &&
+        (step.status === 'pending' || step.status === 'running') &&
+        Boolean(step.localFileId),
+    );
+
+    for (const step of pending) {
+      const localFileId = step.localFileId!;
+      const asset = await getLocalDocumentFile(localFileId);
+      if (!asset) {
+        throw new Error(`الملف الأصلي «${step.documentName || step.label}» غير موجود في التخزين المحلي؛ لم يتم بدء OCR من نسخة مفقودة.`);
       }
-      steppingIdsRef.current.add(initialTask.id);
-      let current = initialTask;
 
+      let prepared = preparedByLocalId.get(localFileId);
+      if (!prepared) {
+        const file = new File([asset.blob], asset.name, {
+          type: asset.mimeType,
+          lastModified: asset.lastModified,
+        });
+        prepared = await prepareUploadedFiles([file], [asset.id]);
+        preparedByLocalId.set(localFileId, prepared);
+      }
+
+      const image = typeof step.pageNumber === 'number'
+        ? prepared.visionImages.find((item) => item.pageNumber === step.pageNumber)
+        : prepared.visionImages[0];
+
+      if (!image) {
+        throw new Error(`تعذر إعادة تجهيز صفحة OCR من الملف «${asset.name}».`);
+      }
+
+      await apiFetch<{ ok: boolean; runId: string }>(`/api/tasks/${current.id}/input`, {
+        method: 'POST',
+        body: JSON.stringify({
+          hookToken: current.workflowHookToken,
+          stepId: step.id,
+          base64Data: image.base64Data,
+          mimeType: image.mimeType,
+        }),
+      });
+
+      current = {
+        ...current,
+        steps: current.steps.map((item) =>
+          item.id === step.id ? { ...item, inputSubmitted: true } : item,
+        ),
+        updatedAt: new Date().toISOString(),
+      };
+      await updateTaskLocally(current);
+    }
+
+    return current;
+  }, [updateTaskLocally]);
+
+  const driveLegacyTask = useCallback(async (initialTask: ServerTask): Promise<ServerTask> => {
+    let current = initialTask;
+    while (
+      current.status === 'queued' ||
+      current.status === 'running' ||
+      current.status === 'continuing'
+    ) {
+      const res = await apiFetch<{ task: ServerTask; busy?: boolean }>(
+        `/api/tasks/${current.id}/step`,
+        { method: 'POST', body: JSON.stringify({}) },
+      );
+      current = res.task;
+      await updateTaskLocally(current);
+
+      if (res.busy) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        const poll = await apiFetch<{ task: ServerTask }>(`/api/tasks/${current.id}`);
+        current = poll.task;
+      }
+    }
+    return current;
+  }, [updateTaskLocally]);
+
+  const driveWorkflowTask = useCallback(async (initialTask: ServerTask): Promise<ServerTask> => {
+    let current = await sendPendingOcrInputs(initialTask);
+    const runId = current.workflowRunId!;
+    const streamUrl = `/api/tasks/${current.id}/stream?runId=${encodeURIComponent(runId)}`;
+
+    while (!isTerminal(current)) {
       try {
-        while (
-          current.status === 'queued' ||
-          current.status === 'running' ||
-          current.status === 'continuing'
-        ) {
-          const res = await apiFetch<{ task: ServerTask; busy?: boolean }>(
-            `/api/tasks/${current.id}/step`,
-            { method: 'POST', body: JSON.stringify({}) }
-          );
-          current = res.task;
-          await saveLocalTask(current);
-          setTasks((prev) => {
-            const others = prev.filter((t) => t.id !== current.id);
-            return [current, ...others].sort((a, b) =>
-              b.updatedAt.localeCompare(a.updatedAt)
-            );
-          });
+        const response = await apiStream(streamUrl);
+        if (!response.body) throw new Error('تعذر فتح بث تحديثات المهمة');
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
 
-          if (res.busy) {
-            await new Promise((r) => setTimeout(r, 1500));
-            const poll = await apiFetch<{ task: ServerTask }>(`/api/tasks/${current.id}`);
-            current = poll.task;
+        while (!isTerminal(current)) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() || '';
+
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            const snapshot = JSON.parse(line) as ServerTask;
+            if (snapshot.id !== current.id) continue;
+            current = mergeWorkflowSnapshot(current, snapshot);
+            await updateTaskLocally(current);
+            if (isTerminal(current)) {
+              await reader.cancel().catch(() => {});
+              break;
+            }
           }
         }
-
-        if (current.status === 'completed' && !notifiedIdsRef.current.has(current.id)) {
-          notifiedIdsRef.current.add(current.id);
-          await onNotifyRef.current('أمين — اكتملت المهمة', current.title);
-        }
-        return current;
-      } finally {
-        steppingIdsRef.current.delete(current.id);
+      } catch {
+        // Reconnect below; Workflow streams resume from the latest durable snapshot.
       }
-    },
-    []
-  );
 
-  // Auto-resume any unfinished tasks after a page Refresh!
+      if (!isTerminal(current)) {
+        try {
+          const status = await apiFetch<{
+            task?: ServerTask;
+            workflowStatus?: string;
+            error?: string;
+          }>(`/api/tasks/${current.id}?runId=${encodeURIComponent(runId)}`);
+
+          if (status.task) {
+            current = mergeWorkflowSnapshot(current, status.task);
+          } else if (status.workflowStatus === 'failed') {
+            current = { ...current, status: 'failed', error: status.error || 'تعذر إكمال المهمة' };
+          } else if (status.workflowStatus === 'cancelled') {
+            current = { ...current, status: 'cancelled', error: status.error || 'تم إيقاف المهمة' };
+          }
+          await updateTaskLocally(current);
+        } catch {
+          // A transient status request failure must not discard a durable workflow.
+        }
+
+        if (!isTerminal(current)) {
+          await new Promise((resolve) => setTimeout(resolve, 1200));
+        }
+      }
+    }
+
+    return current;
+  }, [sendPendingOcrInputs, updateTaskLocally]);
+
+  const driveTask = useCallback(async (initialTask: ServerTask): Promise<ServerTask> => {
+    const taskId = initialTask.id;
+    if (steppingIdsRef.current.has(taskId)) return initialTask;
+    steppingIdsRef.current.add(taskId);
+
+    let current = initialTask;
+    try {
+      current = current.workflowRunId
+        ? await driveWorkflowTask(current)
+        : await driveLegacyTask(current);
+
+      if (current.status === 'completed' && !notifiedIdsRef.current.has(current.id)) {
+        notifiedIdsRef.current.add(current.id);
+        await onNotifyRef.current('أمين — اكتملت المهمة', current.title);
+      } else if (current.status === 'failed' && !notifiedIdsRef.current.has(current.id)) {
+        notifiedIdsRef.current.add(current.id);
+        await onNotifyRef.current('أمين — تعذر إكمال المهمة', current.error || current.title);
+      }
+      return current;
+    } finally {
+      steppingIdsRef.current.delete(taskId);
+    }
+  }, [driveLegacyTask, driveWorkflowTask]);
+
   useEffect(() => {
     if (!authenticated) return;
     const unfinished = tasks.filter(
-      (t) =>
-        (t.status === 'queued' || t.status === 'running' || t.status === 'continuing') &&
-        !steppingIdsRef.current.has(t.id)
+      (task) =>
+        (task.status === 'queued' || task.status === 'running' || task.status === 'continuing') &&
+        !steppingIdsRef.current.has(task.id),
     );
     if (unfinished.length > 0) {
-      // Strictly sequential: resume oldest unfinished task one at a time
       const oldest = unfinished[unfinished.length - 1];
-      void driveTask(oldest);
+      void driveTask(oldest).catch((error) => {
+        console.error('[WORKFLOW_RESUME_ERROR]', error);
+      });
     }
   }, [authenticated, tasks, driveTask]);
 
-  const startTask = useCallback(
-    async (params: {
-      type: ServerTaskType;
-      title: string;
-      caseId?: string;
-      payload: Record<string, unknown>;
-      steps?: Array<{
-      id: string; label: string; fileId?: string; localFileId?: string; mimeType?: string;
-      documentId?: string; documentName?: string; documentKind?: 'image' | 'pdf';
-      pageNumber?: number; initialText?: string;
+  const startTask = useCallback(async (params: {
+    type: ServerTaskType;
+    title: string;
+    caseId?: string;
+    payload: Record<string, unknown>;
+    steps?: Array<{
+      id: string;
+      label: string;
+      fileId?: string;
+      localFileId?: string;
+      mimeType?: string;
+      documentId?: string;
+      documentName?: string;
+      documentKind?: 'image' | 'pdf';
+      pageNumber?: number;
+      initialText?: string;
     }>;
-    }): Promise<ServerTask> => {
-      const { task } = await apiFetch<{ task: ServerTask }>('/api/tasks/create', {
+    stepInputs?: WorkflowStepInput[];
+  }): Promise<ServerTask> => {
+    const { stepInputs = [], ...taskParams } = params;
+    const { task: createdTask } = await apiFetch<{ task: ServerTask }>('/api/tasks/create', {
+      method: 'POST',
+      body: JSON.stringify(taskParams),
+    });
+
+    let task = createdTask;
+    await updateTaskLocally(task);
+
+    for (const input of stepInputs) {
+      if (!task.workflowHookToken) {
+        throw new Error('لم يستلم التطبيق رمز استكمال مهمة OCR من الخادم');
+      }
+      await apiFetch<{ ok: boolean; runId: string }>(`/api/tasks/${task.id}/input`, {
         method: 'POST',
-        body: JSON.stringify(params),
+        body: JSON.stringify({
+          hookToken: task.workflowHookToken,
+          stepId: input.stepId,
+          base64Data: input.base64Data,
+          mimeType: input.mimeType,
+        }),
       });
-      await saveLocalTask(task);
-      setTasks((prev) => [task, ...prev.filter((t) => t.id !== task.id)]);
-      return driveTask(task);
-    },
-    [driveTask]
-  );
+      task = {
+        ...task,
+        steps: task.steps.map((step) =>
+          step.id === input.stepId ? { ...step, inputSubmitted: true } : step,
+        ),
+      };
+      await updateTaskLocally(task);
+    }
+
+    return driveTask(task);
+  }, [driveTask, updateTaskLocally]);
 
   const cancelTask = useCallback(async (id: string): Promise<ServerTask> => {
-    const data = await apiFetch<{ task: ServerTask }>(`/api/tasks/${id}/cancel`, {
+    const current = tasks.find((task) => task.id === id) || (await listLocalTasks()).find((task) => task.id === id);
+    const data = await apiFetch<{ task?: ServerTask }>(`/api/tasks/${id}/cancel`, {
       method: 'POST',
-      body: JSON.stringify({}),
+      body: JSON.stringify({ runId: current?.workflowRunId }),
     });
-    await saveLocalTask(data.task);
-    setTasks((prev) => [data.task, ...prev.filter((t) => t.id !== id)]);
-    return data.task;
-  }, []);
+    if (!data.task) {
+      throw new Error('تعذر استعادة المهمة بعد الإيقاف');
+    }
+    const task = {
+      ...data.task,
+      workflowRunId: current?.workflowRunId || data.task.workflowRunId,
+      workflowHookToken: current?.workflowHookToken || data.task.workflowHookToken,
+    };
+    await updateTaskLocally(task);
+    return task;
+  }, [tasks, updateTaskLocally]);
 
   const removeTask = useCallback(async (id: string) => {
+    const task = tasks.find((item) => item.id === id) || (await listLocalTasks()).find((item) => item.id === id);
     await deleteLocalTask(id);
-    setTasks((prev) => prev.filter((t) => t.id !== id));
+    setTasks((previous) => previous.filter((item) => item.id !== id));
     await apiFetch(`/api/tasks/${id}`, { method: 'DELETE' }).catch(() => {});
-  }, []);
+    if (task?.type === 'ocr_batch') {
+      for (const step of task.steps) {
+        if (step.localFileId) {
+          // Original documents are retained for the case; removing a task must not erase them.
+          continue;
+        }
+      }
+    }
+  }, [tasks]);
 
   return {
     tasks,
