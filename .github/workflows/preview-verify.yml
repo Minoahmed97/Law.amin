@@ -21,3 +21,17 @@ jobs:
         run: npm run lint
       - name: Vite and Nitro build
         run: npm run build
+      - name: Nitro API and SPA smoke test
+        run: |
+          npm run preview -- --host 127.0.0.1 --port 4173 > /tmp/amin-preview.log 2>&1 &
+          server_pid=$!
+          trap 'kill $server_pid 2>/dev/null || true' EXIT
+          for attempt in {1..30}; do
+            if curl -fsS http://127.0.0.1:4173/api/health > /tmp/amin-health.json; then
+              break
+            fi
+            sleep 1
+          done
+          test -s /tmp/amin-health.json
+          curl -fsS http://127.0.0.1:4173/ > /dev/null
+          cat /tmp/amin-health.json
