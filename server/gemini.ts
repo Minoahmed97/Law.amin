@@ -97,6 +97,7 @@ async function runWithKeyAndModelPool(params: {
   systemInstruction: string;
   requireMarker: boolean;
   startKeyIndex?: number;
+  abortSignal?: AbortSignal;
 }): Promise<StreamExecutionResult> {
   const keys = params.pool === 'vision' ? getVisionKeys() : getGeneralKeys();
   const models = params.pool === 'vision' ? getVisionModels() : getGeneralModels();
@@ -159,7 +160,8 @@ async function runWithKeyAndModelPool(params: {
           generation_config: { thinking_level: 'low' },
           stream: true,
           store: false,
-        });
+          abortSignal: params.abortSignal,
+        } as never);
 
         console.info('[GEMINI_STREAM_OPEN]', {
           requestTag,
@@ -167,6 +169,9 @@ async function runWithKeyAndModelPool(params: {
         });
 
         for await (const event of stream) {
+          if (params.abortSignal?.aborted) {
+            throw new Error('تم إيقاف المهمة بواسطة المستخدم');
+          }
           if (
             event.event_type === 'step.delta' &&
             event.delta.type === 'text' &&
@@ -261,6 +266,7 @@ export async function runVisionOcrStep(params: {
   fileName: string;
   previousPartial?: string;
   keyOffset?: number;
+  abortSignal?: AbortSignal;
 }): Promise<StreamExecutionResult> {
   const isContinuation = Boolean(params.previousPartial?.trim());
   const tail = isContinuation ? params.previousPartial!.slice(-800) : '';
@@ -292,6 +298,7 @@ ${tail}
       'أنت محرك نسخ واستخراج نصوص قانونية (OCR) فائق الدقة للمستندات القضائية المصرية. استخرج النص الموجود في الصورة حرفياً فقط دون تأليف أو إضافات.',
     requireMarker: true,
     startKeyIndex: params.keyOffset,
+    abortSignal: params.abortSignal,
   });
 }
 
@@ -301,6 +308,7 @@ export async function runGeneralTextStep(params: {
   previousPartial?: string;
   requireMarker?: boolean;
   keyOffset?: number;
+  abortSignal?: AbortSignal;
 }): Promise<StreamExecutionResult> {
   const isContinuation = Boolean(params.previousPartial?.trim());
   const tail = isContinuation ? params.previousPartial!.slice(-1400) : '';
@@ -324,6 +332,7 @@ export async function runGeneralTextStep(params: {
     systemInstruction: params.systemInstruction || EGYPTIAN_LAWYER_SYSTEM_PROMPT,
     requireMarker,
     startKeyIndex: params.keyOffset,
+    abortSignal: params.abortSignal,
   });
 }
 
