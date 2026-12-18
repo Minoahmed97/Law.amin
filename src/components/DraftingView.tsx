@@ -151,11 +151,15 @@ export const DraftingView: React.FC<DraftingViewProps> = ({
     const res = completedDraft.result || {};
     const draftText = String(res.draftText || '');
     const workType = String(res.workType || '');
+    const factAudit = res.factAudit as LegalCase['draftFactAudit'];
+    const qualityIssues = Array.isArray(res.qualityIssues) ? res.qualityIssues.map(String) : [];
 
     onUpdateCase((prev) => ({
       ...prev,
       draftText,
       draftWorkType: workType || prev.draftWorkType,
+      draftFactAudit: factAudit,
+      draftQualityIssues: qualityIssues,
       history: [
         ...prev.history,
         {
