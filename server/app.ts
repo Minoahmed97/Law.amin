@@ -253,6 +253,11 @@ export function createApp() {
           label: string;
           fileId?: string;
           mimeType?: string;
+          documentId?: string;
+          documentName?: string;
+          documentKind?: 'image' | 'pdf';
+          pageNumber?: number;
+          initialText?: string;
         }>)
       : [];
 
