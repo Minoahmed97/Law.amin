@@ -60,13 +60,13 @@ async function compressImageFileToBase64(file: File): Promise<{
 }
 
 async function processPdfFile(file: File, documentId: string): Promise<{
-  textPages: Array<{ name: string; text: string }>;
+  textPages: Array<{ documentId: string; documentName: string; pageNumber: number; name: string; text: string }>;
   imagePages: Array<{ documentId: string; documentName: string; pageNumber: number; name: string; mimeType: string; base64Data: string }>;
 }> {
   const buffer = await file.arrayBuffer();
   const pdf = await pdfjsLib.getDocument({ data: buffer }).promise;
-  const textPages: Array<{ name: string; text: string }> = [];
-  const imagePages: Array<{ name: string; mimeType: string; base64Data: string }> = [];
+  const textPages: Array<{ documentId: string; documentName: string; pageNumber: number; name: string; text: string }> = [];
+  const imagePages: Array<{ documentId: string; documentName: string; pageNumber: number; name: string; mimeType: string; base64Data: string }> = [];
 
   for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
     const page = await pdf.getPage(pageNum);
@@ -129,7 +129,7 @@ export async function prepareUploadedFiles(files: FileList | File[]): Promise<Pr
     } else if (lowerName.endsWith('.pdf') || file.type === 'application/pdf') {
       const pdfRes = await processPdfFile(file, documentId);
       for (const tp of pdfRes.textPages) {
-        localExtractedTexts.push({ documentId, documentName: file.name, pageNumber: Number(tp.name.match(/صفحة\s+(\d+)/)?.[1] || 0) || undefined, name: tp.name, text: tp.text, kind: 'pdf_text' });
+        localExtractedTexts.push({ documentId, documentName: file.name, pageNumber: tp.pageNumber, name: tp.name, text: tp.text, kind: 'pdf_text' });
       }
       for (const ip of pdfRes.imagePages) {
         visionImages.push({
