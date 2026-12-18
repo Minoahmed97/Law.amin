@@ -16,6 +16,7 @@ import type {
   UploadedDocMeta,
 } from '../types';
 import { ResultChat } from './ResultChat';
+import { LegalOutputAudit } from './LegalOutputAudit';
 import { VoiceMicButton } from './VoiceInputTools';
 
 interface RefutationViewProps {
