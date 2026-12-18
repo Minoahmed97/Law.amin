@@ -30,7 +30,7 @@ function assertTaskNotCancelled(taskId: string): void {
   if (cancelledTaskIds.has(taskId)) throw new Error('تم إيقاف المهمة بواسطة المستخدم');
 }
 
-function persistTask(task: ServerTask): ServerTask {
+function persistTask(task: ServerTask, writeThrough = true): ServerTask {
   if (cancelledTaskIds.has(task.id)) {
     task.status = 'cancelled';
     task.error = 'تم إيقاف المهمة بواسطة المستخدم';
@@ -39,7 +39,7 @@ function persistTask(task: ServerTask): ServerTask {
     const chars = task.steps.reduce((sum, step) => sum + (step.extractedText || '').length, 0);
     console.info('[OCR_RESULT_SAVED]', { taskId: task.id, extractedChars: chars, at: new Date().toISOString() });
   }
-  return saveTask(task);
+  return writeThrough ? saveTask(task) : task;
 }
 
 export function cancelServerTask(taskId: string): ServerTask | null {
@@ -384,8 +384,19 @@ export function createServerTask(params: {
  * Executes ONE sequential step of a task (fits comfortably inside Vercel execution limits
  * and saves progress immediately so Refresh or interruptions never lose data).
  */
-export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
-  const task = getTaskById(taskId);
+export interface TaskStepInputData {
+  stepId: string;
+  base64Data: string;
+  mimeType: string;
+}
+
+export async function executeTaskNextStep(
+  taskOrId: string | ServerTask,
+  fileInputData?: TaskStepInputData,
+): Promise<ServerTask> {
+  const writeThrough = typeof taskOrId === 'string';
+  const task = writeThrough ? getTaskById(taskOrId) : structuredClone(taskOrId);
+  const taskId = typeof taskOrId === 'string' ? taskOrId : taskOrId.id;
   if (!task) {
     throw new Error('المهمة غير موجودة');
   }
@@ -393,11 +404,12 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
     return task;
   }
 
+  const saveProgress = (value: ServerTask) => persistTask(value, writeThrough);
   const controller = new AbortController();
   activeTaskControllers.set(taskId, controller);
   const { maxAutoContinuations } = getExecutionConfig();
   task.status = 'running';
-  persistTask(task);
+  saveProgress(task);
   console.info('[AI_TASK_EXECUTION_START]', {
     taskId,
     taskType: task.type,
@@ -431,12 +443,27 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
       step.status = 'running';
       persistTask(task);
 
-      if (!step.fileId) {
+      const fileData = fileInputData?.stepId === step.id
+        ? {
+            meta: { mimeType: fileInputData.mimeType },
+            buffer: Buffer.from(fileInputData.base64Data, 'base64'),
+          }
+        : step.fileId
+          ? getUploadedFile(step.fileId)
+          : null;
+
+      if (!fileData) {
         step.status = 'failed';
-        step.error = 'الملف غير مرفق';
+        step.error = step.fileId
+          ? 'تعذر العثور على الملف المحفوظ على السيرفر'
+          : 'الملف غير مرفق بمهمة المعالجة';
       } else {
-        console.info('[OCR_FILE_LOOKUP]', { taskId, stepId: step.id, fileId: step.fileId, at: new Date().toISOString() });
-        const fileData = getUploadedFile(step.fileId);
+        console.info('[OCR_FILE_LOOKUP]', {
+          taskId,
+          stepId: step.id,
+          source: fileInputData?.stepId === step.id ? 'workflow-input' : 'server-file',
+          at: new Date().toISOString(),
+        });
         if (!fileData) {
           step.status = 'failed';
           step.error = 'تعذر العثور على الملف المحفوظ على السيرفر';
