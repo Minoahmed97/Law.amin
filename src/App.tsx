@@ -168,7 +168,8 @@ export default function App() {
 
   const { tasks, startTask, cancelTask } = useBackgroundTasks(
     Boolean(authStatus?.authenticated),
-    notifications.notifyTaskComplete
+    notifications.notifyTaskComplete,
+    Boolean(capabilities?.vapidEnabled)
   );
 
   // Open the originating case/workspace when a background push notification is clicked.
