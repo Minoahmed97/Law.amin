@@ -87,6 +87,7 @@ export const RefutationView: React.FC<RefutationViewProps> = ({
           t.type === 'ocr_batch' &&
           t.caseId === activeCase.id &&
           t.payload?.target === 'refutation' &&
+          (t.status === 'completed' || t.status === 'failed') &&
           !appliedTaskIdsRef.current.has(t.id)
       )
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
