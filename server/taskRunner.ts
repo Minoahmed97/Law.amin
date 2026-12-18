@@ -312,7 +312,11 @@ export function createServerTask(params: {
   title: string;
   caseId?: string;
   payload: Record<string, unknown>;
-  steps?: Array<{ id: string; label: string; fileId?: string; mimeType?: string }>;
+  steps?: Array<{
+    id: string; label: string; fileId?: string; mimeType?: string;
+    documentId?: string; documentName?: string; documentKind?: 'image' | 'pdf';
+    pageNumber?: number; initialText?: string;
+  }>;
 }): ServerTask {
   const now = new Date().toISOString();
   const task: ServerTask = {
@@ -322,10 +326,14 @@ export function createServerTask(params: {
     title: params.title,
     caseId: params.caseId,
     payload: params.payload,
-    steps: (params.steps || []).map((s) => ({
-      ...s,
-      status: 'pending',
-    })),
+    steps: (params.steps || []).map((s) => {
+      const { initialText, ...step } = s;
+      return {
+        ...step,
+        status: initialText ? 'completed' as const : 'pending' as const,
+        ...(initialText ? { extractedText: initialText } : {}),
+      };
+    }),
     currentStepIndex: 0,
     partialText: '',
     continuationCount: 0,
