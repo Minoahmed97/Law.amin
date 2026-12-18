@@ -539,6 +539,11 @@ export const RefutationView: React.FC<RefutationViewProps> = ({
             </div>
           </div>
 
+          <LegalOutputAudit
+            factAudit={activeCase.refutationFactAudit}
+            qualityIssues={activeCase.refutationQualityIssues}
+          />
+
           <div>
             <h4 className="text-xs font-bold text-[#475569] mb-2">
               رسالة التوجيه المجهزة للصياغة القانونية
