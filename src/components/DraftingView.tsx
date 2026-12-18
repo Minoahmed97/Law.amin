@@ -475,9 +475,9 @@ export const DraftingView: React.FC<DraftingViewProps> = ({
               <span>
                 {uploadStatus ||
                   (liveOcrTask
-                    ? `استخراج النصوص: ${
-                        liveOcrTask.steps.filter((s) => s.status === 'completed').length
-                      } من ${liveOcrTask.steps.length}`
+                    ? `استخراج النصوص: ${Math.round((liveOcrTask.steps.filter((s) => s.status === 'completed').length / Math.max(1, liveOcrTask.steps.length)) * 100)}% — ${
+                         liveOcrTask.steps.filter((s) => s.status === 'completed').length
+                       } من ${liveOcrTask.steps.length}`
                     : '')}
               </span>
             </div>
