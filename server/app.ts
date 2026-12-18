@@ -443,6 +443,9 @@ export function createApp() {
             },
           }
         : undefined;
+    task.pushSubscriptionAttached = Boolean(pushSubscription);
+    saveTask(task);
+
     const pendingOcrSteps = type === 'ocr_batch'
       ? task.steps.filter((step) => step.status === 'pending')
       : [];
