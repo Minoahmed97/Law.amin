@@ -73,10 +73,11 @@ export interface PushSubscriptionRecord {
   createdAt: string;
 }
 
-const BASE_DATA_DIR =
-  process.env.VERCEL === '1'
-    ? path.resolve('/tmp', 'amin-data')
-    : path.resolve(process.cwd(), 'data');
+const IS_VERCEL_RUNTIME = process.env.VERCEL === '1';
+
+// Vercel Workflow owns durable execution state. User documents and task history
+// stay in browser IndexedDB; /tmp is only a local-development fallback.
+const BASE_DATA_DIR = path.resolve(process.cwd(), 'data');
 
 const FILES_DIR = path.resolve(BASE_DATA_DIR, 'files');
 const TASKS_FILE = path.resolve(BASE_DATA_DIR, 'tasks.json');
@@ -128,6 +129,9 @@ export function saveUploadedFile(params: {
   kind: UploadedFileRecord['kind'];
   base64Data: string;
 }): UploadedFileRecord {
+  if (IS_VERCEL_RUNTIME) {
+    throw new Error('يتم حفظ الملفات الأصلية محلياً على جهاز المستخدم؛ لا يُسمح بتخزينها في ملفات الخادم المؤقتة.');
+  }
   ensureStorageDirs();
   const id = `f_${Date.now()}_${crypto.randomBytes(5).toString('hex')}`;
   const cleanBase64 = params.base64Data.includes(',')
@@ -156,6 +160,7 @@ export function getUploadedFile(fileId: string): {
   meta: UploadedFileRecord;
   buffer: Buffer;
 } | null {
+  if (IS_VERCEL_RUNTIME) return null;
   const metas = readJsonFile<Record<string, UploadedFileRecord>>(FILES_META_FILE, {});
   const meta = metas[fileId];
   if (!meta) return null;
@@ -166,19 +171,22 @@ export function getUploadedFile(fileId: string): {
 }
 
 export function listTasks(): ServerTask[] {
+  if (IS_VERCEL_RUNTIME) return [];
   const tasks = readJsonFile<ServerTask[]>(TASKS_FILE, []);
   return tasks.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
 export function getTaskById(id: string): ServerTask | null {
+  if (IS_VERCEL_RUNTIME) return null;
   const tasks = readJsonFile<ServerTask[]>(TASKS_FILE, []);
   return tasks.find((t) => t.id === id) || null;
 }
 
 export function saveTask(task: ServerTask): ServerTask {
+  task.updatedAt = new Date().toISOString();
+  if (IS_VERCEL_RUNTIME) return task;
   const tasks = readJsonFile<ServerTask[]>(TASKS_FILE, []);
   const idx = tasks.findIndex((t) => t.id === task.id);
-  task.updatedAt = new Date().toISOString();
   if (idx >= 0) {
     tasks[idx] = task;
   } else {
@@ -190,6 +198,7 @@ export function saveTask(task: ServerTask): ServerTask {
 }
 
 export function deleteTask(id: string): boolean {
+  if (IS_VERCEL_RUNTIME) return false;
   const tasks = readJsonFile<ServerTask[]>(TASKS_FILE, []);
   const filtered = tasks.filter((t) => t.id !== id);
   if (filtered.length === tasks.length) return false;
@@ -198,24 +207,31 @@ export function deleteTask(id: string): boolean {
 }
 
 export function getClaimedAdmin(): AdminClaimRecord | null {
+  if (IS_VERCEL_RUNTIME) return null;
   return readJsonFile<AdminClaimRecord | null>(ADMIN_CLAIM_FILE, null);
 }
 
 export function saveClaimedAdmin(record: AdminClaimRecord): void {
+  if (IS_VERCEL_RUNTIME) {
+    throw new Error('بيانات المدير يجب ضبطها كمتغيرات بيئة ثابتة على Vercel.');
+  }
   writeJsonAtomic(ADMIN_CLAIM_FILE, record);
 }
 
 export function listPushSubscriptions(): PushSubscriptionRecord[] {
+  if (IS_VERCEL_RUNTIME) return [];
   return readJsonFile<PushSubscriptionRecord[]>(PUSH_SUBS_FILE, []);
 }
 
 export function addPushSubscription(sub: PushSubscriptionRecord): void {
+  if (IS_VERCEL_RUNTIME) return;
   const list = listPushSubscriptions().filter((s) => s.endpoint !== sub.endpoint);
   list.push(sub);
   writeJsonAtomic(PUSH_SUBS_FILE, list);
 }
 
 export function removePushSubscription(endpoint: string): void {
+  if (IS_VERCEL_RUNTIME) return;
   const list = listPushSubscriptions().filter((s) => s.endpoint !== endpoint);
   writeJsonAtomic(PUSH_SUBS_FILE, list);
 }
