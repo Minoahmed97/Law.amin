@@ -20,6 +20,33 @@ import {
   type TaskStepItem,
 } from './storage.ts';
 
+const cancelledTaskIds = new Set<string>();
+const activeTaskControllers = new Map<string, AbortController>();
+
+function assertTaskNotCancelled(taskId: string): void {
+  if (cancelledTaskIds.has(taskId)) throw new Error('تم إيقاف المهمة بواسطة المستخدم');
+}
+
+function persistTask(task: ServerTask): ServerTask {
+  if (cancelledTaskIds.has(task.id)) {
+    task.status = 'cancelled';
+    task.error = 'تم إيقاف المهمة بواسطة المستخدم';
+  }
+  return saveTask(task);
+}
+
+export function cancelServerTask(taskId: string): ServerTask | null {
+  const task = getTaskById(taskId);
+  if (!task) return null;
+  if (['completed', 'failed', 'cancelled'].includes(task.status)) return task;
+  cancelledTaskIds.add(taskId);
+  activeTaskControllers.get(taskId)?.abort();
+  task.status = 'cancelled';
+  task.error = 'تم إيقاف المهمة بواسطة المستخدم';
+  console.info('[AI_TASK_CANCELLED]', { taskId, at: new Date().toISOString() });
+  return saveTask(task);
+}
+
 function smartMergeContinuation(existing: string, nextChunk: string): string {
   const cleanExisting = existing.replace(COMPLETION_MARKER, '');
   const cleanNext = nextChunk;
@@ -276,13 +303,15 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
   if (!task) {
     throw new Error('المهمة غير موجودة');
   }
-  if (task.status === 'completed' || task.status === 'failed') {
+  if (task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled') {
     return task;
   }
 
+  const controller = new AbortController();
+  activeTaskControllers.set(taskId, controller);
   const { maxAutoContinuations } = getExecutionConfig();
   task.status = 'running';
-  saveTask(task);
+  persistTask(task);
   console.info('[AI_TASK_EXECUTION_START]', {
     taskId,
     taskType: task.type,
@@ -320,24 +349,32 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
         step.status = 'failed';
         step.error = 'الملف غير مرفق';
       } else {
+        console.info('[OCR_FILE_LOOKUP]', { taskId, stepId: step.id, fileId: step.fileId, at: new Date().toISOString() });
         const fileData = getUploadedFile(step.fileId);
         if (!fileData) {
           step.status = 'failed';
           step.error = 'تعذر العثور على الملف المحفوظ على السيرفر';
         } else {
+          console.info('[OCR_FILE_FOUND]', { taskId, stepId: step.id, fileSize: fileData.buffer.length, mimeType: step.mimeType || fileData.meta.mimeType, at: new Date().toISOString() });
+          console.info('[GEMINI_VISION_REQUEST_START]', { taskId, stepId: step.id, at: new Date().toISOString() });
           const ocrRes = await runVisionOcrStep({
             base64Data: fileData.buffer.toString('base64'),
             mimeType: step.mimeType || fileData.meta.mimeType,
             fileName: step.label,
             previousPartial: step.extractedText || '',
             keyOffset: idx + task.continuationCount,
+            abortSignal: controller.signal,
           });
+          assertTaskNotCancelled(taskId);
 
+          assertTaskNotCancelled(taskId);
+          console.info('[GEMINI_VISION_RESULT_RECEIVED]', { taskId, stepId: step.id, outputChars: ocrRes.text.length, completed: ocrRes.completed, model: ocrRes.modelUsed, at: new Date().toISOString() });
           const merged = smartMergeContinuation(
             step.extractedText || '',
             ocrRes.text
           );
           step.extractedText = cleanCompletionMarker(merged);
+          console.info('[OCR_TEXT_STAGED]', { taskId, stepId: step.id, extractedChars: step.extractedText.length, at: new Date().toISOString() });
 
           if (!ocrRes.completed) {
             if (task.continuationCount < maxAutoContinuations) {
@@ -404,7 +441,9 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
         previousPartial: task.partialText,
         requireMarker: true,
         keyOffset: task.continuationCount,
+        abortSignal: controller.signal,
       });
+      assertTaskNotCancelled(taskId);
 
       task.partialText = smartMergeContinuation(task.partialText, res.text);
 
@@ -450,7 +489,9 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
         previousPartial: task.partialText,
         requireMarker: true,
         keyOffset: task.continuationCount,
-      });
+      abortSignal: controller.signal,
+    });
+    assertTaskNotCancelled(taskId);
 
       task.partialText = smartMergeContinuation(task.partialText, res.text);
 
@@ -600,6 +641,12 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
 
     throw new Error('نوع المهمة غير مدعوم');
   } catch (err) {
+    if (cancelledTaskIds.has(taskId) || controller.signal.aborted) {
+      task.status = 'cancelled';
+      task.error = 'تم إيقاف المهمة بواسطة المستخدم';
+      persistTask(task);
+      return task;
+    }
     task.status = 'failed';
     task.error = err instanceof Error ? err.message : 'حدث خطأ أثناء تنفيذ المهمة';
     console.error('[AI_TASK_EXECUTION_ERROR]', {
@@ -610,6 +657,8 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
     });
     saveTask(task);
     return task;
+  } finally {
+    if (activeTaskControllers.get(taskId) === controller) activeTaskControllers.delete(taskId);
   }
 }
 
