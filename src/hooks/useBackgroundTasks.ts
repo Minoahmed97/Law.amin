@@ -378,7 +378,7 @@ export function useBackgroundTasks(
     }
 
     return driveTask(task);
-  }, [driveTask, updateTaskLocally]);
+  }, [driveTask, updateTaskLocally, vapidEnabled]);
 
   const cancelTask = useCallback(async (id: string): Promise<ServerTask> => {
     const current = tasks.find((task) => task.id === id) || (await listLocalTasks()).find((task) => task.id === id);
