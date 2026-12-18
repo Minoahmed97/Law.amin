@@ -31,7 +31,10 @@ function createClient(apiKey: string) {
     // the entire Vercel function lifetime.
     httpOptions: {
       headers: { 'User-Agent': 'amin-legal-assistant' },
-      timeout: 15000,
+      timeout: 18000,
+      // The SDK defaults to five HTTP attempts. This app already rotates keys/models;
+      // hidden SDK retries can multiply latency until Vercel kills the function.
+      retryOptions: { attempts: 1 },
     },
   });
 }
