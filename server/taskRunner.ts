@@ -99,6 +99,19 @@ function buildRefutationPrompt(payload: Record<string, unknown>): string {
   const facts = String(payload.facts || '');
   const requests = String(payload.requests || '');
   const caseSummary = String(payload.caseSummary || '');
+  const strategy = prepareLegalStrategy({
+    task: 'deconstruct',
+    facts,
+    requests,
+    priorAnalysis: caseSummary,
+    courtType: String(payload.courtType || ''),
+    caseNumber: String(payload.caseNumber || ''),
+    opponentName: String(payload.opponentName || ''),
+    judicialWorkType: String(payload.workType || ''),
+  });
+  const factLedger = formatFactCompletenessLedger(
+    buildFactCompletenessLedger([{ label: 'الوقائع والمستندات المقدمة', text: facts }])
+  );
 
   return `[ملف الاستراتيجية القانونية]\n${strategy.context}\n\n${factLedger}\n\nقم بإعداد تفنيد قانوني تحليلي شامل ومتقن وفقاً للقانون المصري وأحكام القضاء المصري المستقرة.
 
@@ -132,6 +145,19 @@ function buildDraftingPrompt(payload: Record<string, unknown>): string {
   const refutationAnalysis = String(payload.refutationAnalysis || '');
   const styleProfile = String(payload.styleProfile || '');
   const caseSummary = String(payload.caseSummary || '');
+  const strategy = prepareLegalStrategy({
+    task: 'drafting',
+    facts,
+    requests,
+    priorAnalysis: caseSummary,
+    courtType: String(payload.courtType || ''),
+    caseNumber: String(payload.caseNumber || ''),
+    clientRole: String(payload.clientRole || ''),
+    judicialWorkType: workType,
+  });
+  const factLedger = formatFactCompletenessLedger(
+    buildFactCompletenessLedger([{ label: 'الوقائع والمستندات المقدمة', text: facts }])
+  );
 
   const styleBlock = styleProfile
     ? `\nملف محاكاة أسلوب المحامي الشخصي (من خزينة النماذج السابقة — التزم بالبناء اللغوي وتسلسل الأفكار وافتتاح الكلام وخاتمته فقط، ويُمنع منعاً باتاً إدراج أو نسخ أي ترويسة مكتب أو بيانات محامٍ من القوالب):\n${styleProfile}\n`
