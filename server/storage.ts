@@ -29,7 +29,7 @@ export type ServerTaskType =
   | 'case_summary'
   | 'chat_action';
 
-export type ServerTaskStatus = 'queued' | 'running' | 'continuing' | 'completed' | 'failed';
+export type ServerTaskStatus = 'queued' | 'running' | 'continuing' | 'completed' | 'failed' | 'cancelled';
 
 export interface ServerTask {
   id: string;
