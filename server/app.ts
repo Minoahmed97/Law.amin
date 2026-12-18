@@ -1,4 +1,7 @@
 import express from 'express';
+import crypto from 'node:crypto';
+import { getRun, resumeHook, start } from 'workflow/api';
+import { runAminTaskWorkflow } from '../workflows/amin-task.ts';
 import cookieParser from 'cookie-parser';
 import {
   claimFirstRunAdmin,
@@ -26,13 +29,14 @@ import {
   listTasks,
   removePushSubscription,
   saveUploadedFile,
+  saveTask,
+  type ServerTask,
   type ServerTaskType,
 } from './storage.ts';
 import {
   cancelServerTask,
   createServerTask,
   executeTaskNextStep,
-  kickBackgroundWorker,
 } from './taskRunner.ts';
 
 export function createApp() {
@@ -230,16 +234,152 @@ export function createApp() {
     res.json({ tasks: listTasks() });
   });
 
-  app.get('/api/tasks/:id', requireAuth, (req, res) => {
-    const task = getTaskById(String(req.params.id || ''));
-    if (!task) {
+  app.get('/api/tasks/:id', requireAuth, async (req, res) => {
+    const taskId = String(req.params.id || '');
+    const cachedTask = getTaskById(taskId);
+    const runId = String(req.query.runId || cachedTask?.workflowRunId || '');
+
+    if (runId) {
+      try {
+        const run = await getRun(runId);
+        const runStatus = String(await run.status);
+
+        if (runStatus === 'completed') {
+          const result = (await run.returnValue) as ServerTask;
+          const finalTask: ServerTask = {
+            ...result,
+            workflowRunId: runId,
+            workflowHookToken: cachedTask?.workflowHookToken || result.workflowHookToken,
+          };
+          saveTask(finalTask);
+          res.json({ task: finalTask, workflowStatus: runStatus });
+          return;
+        }
+
+        if (runStatus === 'failed' || runStatus === 'cancelled') {
+          let errorMessage = runStatus === 'cancelled' ? 'تم إيقاف المهمة بواسطة المستخدم' : 'تعذر إكمال المهمة';
+          if (runStatus === 'failed') {
+            try {
+              await run.returnValue;
+            } catch (error) {
+              if (error instanceof Error) errorMessage = error.message;
+            }
+          }
+          const terminalTask: ServerTask | undefined = cachedTask
+            ? {
+                ...cachedTask,
+                status: runStatus === 'cancelled' ? 'cancelled' : 'failed',
+                error: errorMessage,
+                workflowRunId: runId,
+              }
+            : undefined;
+          if (terminalTask) saveTask(terminalTask);
+          res.json({ task: terminalTask, workflowStatus: runStatus, error: errorMessage });
+          return;
+        }
+
+        res.json({
+          task: cachedTask ? { ...cachedTask, status: 'running' } : undefined,
+          workflowStatus: runStatus,
+        });
+        return;
+      } catch (error) {
+        res.status(404).json({
+          error: error instanceof Error ? error.message : 'تعذر استعادة حالة المهمة',
+        });
+        return;
+      }
+    }
+
+    if (!cachedTask) {
       res.status(404).json({ error: 'المهمة غير موجودة' });
       return;
     }
-    res.json({ task });
+    res.json({ task: cachedTask });
   });
 
-  app.post('/api/tasks/create', requireAuth, (req, res) => {
+  app.get('/api/tasks/:id/stream', requireAuth, async (req, res) => {
+    const runId = String(req.query.runId || '');
+    if (!runId) {
+      res.status(400).json({ error: 'معرف سير المهمة غير موجود' });
+      return;
+    }
+
+    try {
+      const run = await getRun(runId);
+      const stream = run.getReadable({ startIndex: -1 });
+      const reader = stream.getReader();
+
+      res.status(200);
+      res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders();
+
+      res.on('close', () => {
+        void reader.cancel().catch(() => {});
+      });
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          res.write(`${JSON.stringify(value)}\\n`);
+        }
+        if (!res.writableEnded) res.end();
+      } catch (error) {
+        if (!res.writableEnded) res.end();
+      }
+    } catch (error) {
+      if (!res.headersSent) {
+        res.status(404).json({
+          error: error instanceof Error ? error.message : 'تعذر فتح مسار تحديثات المهمة',
+        });
+      }
+    }
+  });
+
+  app.post('/api/tasks/:id/input', requireAuth, async (req, res) => {
+    const taskId = String(req.params.id || '');
+    const hookToken = String(req.body?.hookToken || '');
+    const stepId = String(req.body?.stepId || '');
+    const base64Data = String(req.body?.base64Data || '');
+    const mimeType = String(req.body?.mimeType || 'image/jpeg');
+
+    if (!hookToken.startsWith(`amin-ocr-${taskId}-`) || !stepId || !base64Data) {
+      res.status(400).json({ error: 'بيانات استكمال OCR غير مكتملة أو غير صالحة' });
+      return;
+    }
+    if (base64Data.length > 4_000_000) {
+      res.status(413).json({ error: 'حجم صفحة OCR أكبر من حد الإرسال الآمن؛ أعد تجهيز الملف بحجم أصغر' });
+      return;
+    }
+
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      try {
+        const resumed = await resumeHook(hookToken, {
+          taskId,
+          stepId,
+          base64Data,
+          mimeType,
+        });
+        res.json({ ok: true, runId: resumed.runId });
+        return;
+      } catch (error) {
+        lastError = error;
+        if (attempt < 7) {
+          await new Promise((resolve) => setTimeout(resolve, 150));
+        }
+      }
+    }
+
+    res.status(404).json({
+      error: lastError instanceof Error ? lastError.message : 'تعذر استكمال مهمة OCR',
+    });
+  });
+
+  app.post('/api/tasks/create', requireAuth, async (req, res) => {
     const type = String(req.body?.type || '') as ServerTaskType;
     const title = String(req.body?.title || 'مهمة جديدة');
     const caseId = req.body?.caseId ? String(req.body.caseId) : undefined;
@@ -276,8 +416,29 @@ export function createApp() {
     }
 
     const task = createServerTask({ type, title, caseId, payload, steps });
-    kickBackgroundWorker();
-    res.json({ task });
+    const pendingOcrSteps = type === 'ocr_batch'
+      ? task.steps.filter((step) => step.status === 'pending')
+      : [];
+    const hookToken = pendingOcrSteps.length > 0
+      ? `amin-ocr-${task.id}-${crypto.randomUUID()}`
+      : undefined;
+
+    if (hookToken) {
+      task.workflowHookToken = hookToken;
+      saveTask(task);
+    }
+
+    try {
+      const run = await start(runAminTaskWorkflow, [task, hookToken]);
+      task.workflowRunId = run.runId;
+      saveTask(task);
+      res.json({ task });
+    } catch (error) {
+      task.status = 'failed';
+      task.error = error instanceof Error ? error.message : 'تعذر بدء سير المهمة';
+      saveTask(task);
+      res.status(500).json({ error: task.error });
+    }
   });
 
   app.post('/api/tasks/:id/step', requireAuth, async (req, res) => {
@@ -325,8 +486,28 @@ export function createApp() {
     }
   });
 
-  app.post('/api/tasks/:id/cancel', requireAuth, (req, res) => {
+  app.post('/api/tasks/:id/cancel', requireAuth, async (req, res) => {
     const taskId = String(req.params.id || '');
+    const cachedTask = getTaskById(taskId);
+    const runId = String(req.body?.runId || cachedTask?.workflowRunId || '');
+
+    if (runId) {
+      try {
+        const run = await getRun(runId);
+        await run.cancel();
+        const task: ServerTask | undefined = cachedTask
+          ? { ...cachedTask, status: 'cancelled', error: 'تم إيقاف المهمة بواسطة المستخدم' }
+          : undefined;
+        if (task) saveTask(task);
+        res.json({ task, cancellationScope: 'workflow' });
+      } catch (error) {
+        res.status(404).json({
+          error: error instanceof Error ? error.message : 'تعذر إيقاف المهمة',
+        });
+      }
+      return;
+    }
+
     const task = cancelServerTask(taskId);
     if (!task) {
       res.status(404).json({ error: 'المهمة غير موجودة' });
