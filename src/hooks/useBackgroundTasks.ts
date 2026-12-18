@@ -204,10 +204,26 @@ export function useBackgroundTasks(
       current.status === 'running' ||
       current.status === 'continuing'
     ) {
-      const res = await apiFetch<{ task: ServerTask; busy?: boolean }>(
-        `/api/tasks/${current.id}/step`,
-        { method: 'POST', body: JSON.stringify({}) },
-      );
+      let res: { task: ServerTask; busy?: boolean };
+      try {
+        res = await apiFetch<{ task: ServerTask; busy?: boolean }>(
+          `/api/tasks/${current.id}/step`,
+          { method: 'POST', body: JSON.stringify({}) },
+        );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : '';
+        if (message.includes('المهمة غير موجودة') || message.includes('(404)')) {
+          current = {
+            ...current,
+            status: 'failed',
+            error: 'هذه مهمة قديمة لا تحتوي على معرف Workflow دائم، ولم تعد حالتها متاحة على الخادم. ملفاتك الأصلية ما زالت محفوظة محلياً؛ أعد تشغيل المهمة من الصفحة.',
+            updatedAt: new Date().toISOString(),
+          };
+          await updateTaskLocally(current);
+          return current;
+        }
+        throw error;
+      }
       current = res.task;
       await updateTaskLocally(current);
 
