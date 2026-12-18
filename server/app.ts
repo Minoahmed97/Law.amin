@@ -2,6 +2,7 @@ import express from 'express';
 import crypto from 'node:crypto';
 import { getRun, resumeHook, start } from 'workflow/api';
 import { runAminTaskWorkflow } from '../workflows/amin-task.ts';
+import { workflowSmokeTest } from '../workflows/smoke-test.ts';
 import type { PushSubscriptionPayload } from './push.ts';
 import cookieParser from 'cookie-parser';
 import {
@@ -49,6 +50,22 @@ export function createApp() {
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
+  });
+
+  app.get('/api/workflow-smoke', async (_req, res) => {
+    if (process.env.AMIN_WORKFLOW_SMOKE_TEST !== '1') {
+      res.status(404).json({ error: 'غير متاح' });
+      return;
+    }
+    try {
+      const run = await start(workflowSmokeTest, []);
+      const result = await run.returnValue;
+      res.json({ ok: true, result, runId: run.runId });
+    } catch (error) {
+      res.status(500).json({
+        error: error instanceof Error ? error.message : 'تعذر تشغيل اختبار Workflow',
+      });
+    }
   });
 
   // Authentication Routes
