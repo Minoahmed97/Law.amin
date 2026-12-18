@@ -152,12 +152,16 @@ export const RefutationView: React.FC<RefutationViewProps> = ({
     const analysis = String(res.analysis || '');
     const workType = String(res.workType || 'مذكرة دفاع');
     const draftingPrompt = String(res.draftingPrompt || '');
+    const factAudit = res.factAudit as LegalCase['refutationFactAudit'];
+    const qualityIssues = Array.isArray(res.qualityIssues) ? res.qualityIssues.map(String) : [];
 
     onUpdateCase((prev) => ({
       ...prev,
       refutationAnalysis: analysis,
       refutationWorkType: workType,
       refutationDraftingPrompt: draftingPrompt,
+      refutationFactAudit: factAudit,
+      refutationQualityIssues: qualityIssues,
       history: [
         ...prev.history,
         {
