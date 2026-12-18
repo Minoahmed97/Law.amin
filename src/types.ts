@@ -26,6 +26,7 @@ export interface TaskStepItem {
   label: string;
   fileId?: string;
   localFileId?: string;
+  inputSubmitted?: boolean;
   mimeType?: string;
   documentId?: string;
   documentName?: string;
@@ -61,6 +62,8 @@ export interface ServerTask {
   error?: string;
   createdAt: string;
   updatedAt: string;
+  workflowRunId?: string;
+  workflowHookToken?: string;
 }
 
 export interface UploadedDocMeta {
