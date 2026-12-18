@@ -213,6 +213,7 @@ export const DraftingView: React.FC<DraftingViewProps> = ({
       }
 
       if (prepared.visionImages.length > 0) {
+        const stepInputs: Array<{ stepId: string; base64Data: string; mimeType: string }> = [];
         const steps: Array<{
           id: string;
           label: string;
@@ -239,22 +240,10 @@ export const DraftingView: React.FC<DraftingViewProps> = ({
 
         for (let i = 0; i < prepared.visionImages.length; i++) {
           const img = prepared.visionImages[i];
-          setUploadStatus(
-            `جاري رفع الصورة ${i + 1} من ${prepared.visionImages.length} لمسار الصور...`
-          );
-          const uploaded = await apiFetch<{ file: { id: string } }>('/api/files/upload', {
-            method: 'POST',
-            body: JSON.stringify({
-              name: img.name,
-              mimeType: img.mimeType,
-              kind: img.kind,
-              base64Data: img.base64Data,
-            }),
-          });
+          const stepId = `docr_${Date.now()}_${i}`;
           steps.push({
-            id: `docr_${Date.now()}_${i}`,
+            id: stepId,
             label: img.name,
-            fileId: uploaded.file.id,
             localFileId: img.localFileId,
             mimeType: img.mimeType,
             documentId: img.documentId,
@@ -262,6 +251,14 @@ export const DraftingView: React.FC<DraftingViewProps> = ({
             documentKind: img.documentKind,
             pageNumber: img.pageNumber,
           });
+          stepInputs.push({
+            stepId,
+            base64Data: img.base64Data,
+            mimeType: img.mimeType,
+          });
+          setUploadStatus(
+            `تم حفظ الأصل محلياً وتجهيز صفحة ${i + 1} من ${prepared.visionImages.length} لإرسالها إلى سير المعالجة...`
+          );
         }
         void startTask({
           type: 'ocr_batch',
@@ -269,6 +266,7 @@ export const DraftingView: React.FC<DraftingViewProps> = ({
           caseId: activeCase.id,
           payload: { target: 'drafting' },
           steps,
+          stepInputs,
         }).catch((err) =>
           setError(err instanceof Error ? err.message : 'تعذر استخراج النصوص')
         );
