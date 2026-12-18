@@ -506,6 +506,8 @@ export async function executeTaskNextStep(
           }
 
           step.status = 'completed';
+          // Continuation budget is per OCR page, not shared across the batch.
+          task.continuationCount = 0;
       }
 
       if (task.steps.some((s) => s.status === 'failed')) {
