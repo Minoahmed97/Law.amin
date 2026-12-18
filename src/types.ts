@@ -25,6 +25,7 @@ export interface TaskStepItem {
   id: string;
   label: string;
   fileId?: string;
+  localFileId?: string;
   mimeType?: string;
   documentId?: string;
   documentName?: string;
@@ -68,6 +69,7 @@ export interface UploadedDocMeta {
   kind: 'image' | 'pdf_page' | 'pdf_text' | 'word';
   extractedText: string;
   createdAt: string;
+  localFileId?: string;
 }
 
 export interface CaseHistoryEntry {
