@@ -664,6 +664,10 @@ export const DraftingView: React.FC<DraftingViewProps> = ({
           <div className="font-legal text-[17px] text-[#0F172A] leading-loose whitespace-pre-wrap bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg p-5">
             {activeCase.draftText}
           </div>
+          <LegalOutputAudit
+            factAudit={activeCase.draftFactAudit}
+            qualityIssues={activeCase.draftQualityIssues}
+          />
         </div>
       )}
 
