@@ -395,7 +395,7 @@ export async function executeTaskNextStep(
   fileInputData?: TaskStepInputData,
 ): Promise<ServerTask> {
   const writeThrough = typeof taskOrId === 'string';
-  const task = writeThrough ? getTaskById(taskOrId) : structuredClone(taskOrId);
+  const task = typeof taskOrId === 'string' ? getTaskById(taskOrId) : structuredClone(taskOrId);
   const taskId = typeof taskOrId === 'string' ? taskOrId : taskOrId.id;
   if (!task) {
     throw new Error('المهمة غير موجودة');
