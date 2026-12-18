@@ -429,7 +429,7 @@ export async function executeTaskNextStep(
           .join('\n\n');
         task.status = 'completed';
         task.result = { extractedText: combinedText, documents };
-        persistTask(task);
+        saveProgress(task);
         await sendPushToAll({
           title: 'أمين — اكتمل استخراج النصوص',
           body: `تم استخراج النصوص من ${task.steps.length} ملف/صفحة بنجاح.`,
@@ -441,7 +441,7 @@ export async function executeTaskNextStep(
       task.currentStepIndex = idx;
       const step = task.steps[idx];
       step.status = 'running';
-      persistTask(task);
+      saveProgress(task);
 
       const fileData = fileInputData?.stepId === step.id
         ? {
@@ -464,11 +464,7 @@ export async function executeTaskNextStep(
           source: fileInputData?.stepId === step.id ? 'workflow-input' : 'server-file',
           at: new Date().toISOString(),
         });
-        if (!fileData) {
-          step.status = 'failed';
-          step.error = 'تعذر العثور على الملف المحفوظ على السيرفر';
-        } else {
-          console.info('[OCR_FILE_FOUND]', { taskId, stepId: step.id, fileSize: fileData.buffer.length, mimeType: step.mimeType || fileData.meta.mimeType, at: new Date().toISOString() });
+        console.info('[OCR_FILE_FOUND]', { taskId, stepId: step.id, fileSize: fileData.buffer.length, mimeType: step.mimeType || fileData.meta.mimeType, at: new Date().toISOString() });
           console.info('[GEMINI_VISION_REQUEST_START]', { taskId, stepId: step.id, at: new Date().toISOString() });
           const ocrRes = await runVisionOcrStep({
             base64Data: fileData.buffer.toString('base64'),
@@ -493,14 +489,14 @@ export async function executeTaskNextStep(
             if (task.continuationCount < maxAutoContinuations) {
               task.continuationCount += 1;
               task.status = 'continuing';
-              persistTask(task);
+              saveProgress(task);
               return task;
             }
             step.status = 'failed';
             step.error = 'لم يكتمل استخراج النص بعد استنفاد محاولات الاستكمال؛ لم تُعتمد النتيجة كاستخراج مكتمل.';
             task.status = 'failed';
             task.error = step.error;
-            persistTask(task);
+            saveProgress(task);
             await sendPushToAll({
               title: 'أمين — تعذر إكمال استخراج النص',
               body: `تعذر إكمال استخراج ${step.label}. النتيجة الجزئية محفوظة للمراجعة.`,
@@ -510,13 +506,12 @@ export async function executeTaskNextStep(
           }
 
           step.status = 'completed';
-        }
       }
 
       if (task.steps.some((s) => s.status === 'failed')) {
         task.status = 'failed';
         task.error = task.steps.filter((s) => s.status === 'failed').map((s) => `${s.label}: ${s.error || 'تعذر استخراج الملف'}`).join('؛ ');
-        persistTask(task);
+        saveProgress(task);
         await sendPushToAll({
           title: 'أمين — تعذر إكمال استخراج بعض الملفات',
           body: 'تم حفظ النصوص المستخرجة، لكن توجد ملفات لم يكتمل استخراجها.',
@@ -533,7 +528,7 @@ export async function executeTaskNextStep(
           .join('\n\n');
         task.status = 'completed';
         task.result = { extractedText: combinedText };
-        persistTask(task);
+        saveProgress(task);
         await sendPushToAll({
           title: 'أمين — اكتمل استخراج النصوص (OCR)',
           body: `تمت معالجة ${task.steps.length} ملف/صفحة بنجاح.`,
@@ -542,7 +537,7 @@ export async function executeTaskNextStep(
       } else {
         task.currentStepIndex = nextIdx;
         task.status = 'continuing';
-        persistTask(task);
+        saveProgress(task);
       }
       return task;
     }
@@ -564,12 +559,12 @@ export async function executeTaskNextStep(
         if (task.continuationCount < maxAutoContinuations) {
           task.continuationCount += 1;
           task.status = 'continuing';
-          persistTask(task);
+          saveProgress(task);
           return task;
         }
         task.status = 'failed';
         task.error = 'توقّف التوليد قبل اكتمال النتيجة بعد استنفاد محاولات الاستكمال؛ تم حفظ النص الجزئي ولم يُعتمد كنتيجة نهائية.';
-        persistTask(task);
+        saveProgress(task);
         await sendPushToAll({
           title: 'أمين — لم تكتمل المهمة',
           body: 'تم حفظ النص الجزئي، لكن تعذر اعتماد النتيجة كمكتملة. أعد المحاولة لاحقاً.',
@@ -593,7 +588,7 @@ export async function executeTaskNextStep(
         draftingPrompt: parsed.draftingPrompt,
         modelUsed: res.modelUsed,
       };
-      persistTask(task);
+      saveProgress(task);
       await sendPushToAll({
         title: 'أمين — اكتمل التفنيد القانوني',
         body: `تم إعداد تقرير التفنيد وتحديد العمل القانوني: ${parsed.workType}`,
@@ -619,12 +614,12 @@ export async function executeTaskNextStep(
         if (task.continuationCount < maxAutoContinuations) {
           task.continuationCount += 1;
           task.status = 'continuing';
-          persistTask(task);
+          saveProgress(task);
           return task;
         }
         task.status = 'failed';
         task.error = 'توقّف التوليد قبل اكتمال النتيجة بعد استنفاد محاولات الاستكمال؛ تم حفظ النص الجزئي ولم يُعتمد كنتيجة نهائية.';
-        persistTask(task);
+        saveProgress(task);
         await sendPushToAll({
           title: 'أمين — لم تكتمل المهمة',
           body: 'تم حفظ النص الجزئي، لكن تعذر اعتماد النتيجة كمكتملة. أعد المحاولة لاحقاً.',
@@ -647,7 +642,7 @@ export async function executeTaskNextStep(
         workType: String(task.payload.workType || ''),
         modelUsed: res.modelUsed,
       };
-      persistTask(task);
+      saveProgress(task);
       await sendPushToAll({
         title: 'أمين — اكتملت الصياغة القانونية',
         body: `تم إنجاز الصياغة المطلوبة وهي جاهزة للمراجعة والنقل إلى المحرر.`,
@@ -671,12 +666,12 @@ export async function executeTaskNextStep(
         if (task.continuationCount < maxAutoContinuations) {
           task.continuationCount += 1;
           task.status = 'continuing';
-          persistTask(task);
+          saveProgress(task);
           return task;
         }
         task.status = 'failed';
         task.error = 'توقّف التوليد قبل اكتمال النتيجة بعد استنفاد محاولات الاستكمال؛ تم حفظ النص الجزئي ولم يُعتمد كنتيجة نهائية.';
-        persistTask(task);
+        saveProgress(task);
         await sendPushToAll({
           title: 'أمين — لم تكتمل المهمة',
           body: 'تم حفظ النص الجزئي، لكن تعذر اعتماد النتيجة كمكتملة. أعد المحاولة لاحقاً.',
@@ -686,7 +681,7 @@ export async function executeTaskNextStep(
       }
       task.status = 'completed';
       task.result = { styleProfile: cleanCompletionMarker(task.partialText) };
-      persistTask(task);
+      saveProgress(task);
       return task;
     }
 
@@ -705,12 +700,12 @@ export async function executeTaskNextStep(
         if (task.continuationCount < maxAutoContinuations) {
           task.continuationCount += 1;
           task.status = 'continuing';
-          persistTask(task);
+          saveProgress(task);
           return task;
         }
         task.status = 'failed';
         task.error = 'توقّف التوليد قبل اكتمال النتيجة بعد استنفاد محاولات الاستكمال؛ تم حفظ النص الجزئي ولم يُعتمد كنتيجة نهائية.';
-        persistTask(task);
+        saveProgress(task);
         await sendPushToAll({
           title: 'أمين — لم تكتمل المهمة',
           body: 'تم حفظ النص الجزئي، لكن تعذر اعتماد النتيجة كمكتملة. أعد المحاولة لاحقاً.',
@@ -720,7 +715,7 @@ export async function executeTaskNextStep(
       }
       task.status = 'completed';
       task.result = { summary: cleanCompletionMarker(task.partialText) };
-      persistTask(task);
+      saveProgress(task);
       return task;
     }
 
@@ -739,12 +734,12 @@ export async function executeTaskNextStep(
         if (task.continuationCount < maxAutoContinuations) {
           task.continuationCount += 1;
           task.status = 'continuing';
-          persistTask(task);
+          saveProgress(task);
           return task;
         }
         task.status = 'failed';
         task.error = 'توقّف التوليد قبل اكتمال النتيجة بعد استنفاد محاولات الاستكمال؛ تم حفظ النص الجزئي ولم يُعتمد كنتيجة نهائية.';
-        persistTask(task);
+        saveProgress(task);
         await sendPushToAll({
           title: 'أمين — لم تكتمل المهمة',
           body: 'تم حفظ النص الجزئي، لكن تعذر اعتماد النتيجة كمكتملة. أعد المحاولة لاحقاً.',
@@ -768,7 +763,7 @@ export async function executeTaskNextStep(
         task.result = { actionMode: built.mode, reply: cleaned };
       }
       task.status = 'completed';
-      persistTask(task);
+      saveProgress(task);
       return task;
     }
 
@@ -777,7 +772,7 @@ export async function executeTaskNextStep(
     if (cancelledTaskIds.has(taskId) || controller.signal.aborted) {
       task.status = 'cancelled';
       task.error = 'تم إيقاف المهمة بواسطة المستخدم';
-      persistTask(task);
+      saveProgress(task);
       return task;
     }
     task.status = 'failed';
@@ -788,7 +783,7 @@ export async function executeTaskNextStep(
       message: task.error.slice(0, 350),
       at: new Date().toISOString(),
     });
-    persistTask(task);
+    saveProgress(task);
     return task;
   } finally {
     if (activeTaskControllers.get(taskId) === controller) activeTaskControllers.delete(taskId);
