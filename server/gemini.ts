@@ -182,7 +182,6 @@ async function runWithKeyAndModelPool(params: {
           generation_config: { thinking_level: 'low' },
           stream: true,
           store: false,
-          abortSignal: params.abortSignal,
         } as never)) as unknown as AsyncIterable<{
           event_type: string;
           delta: { type: string; text?: string };
