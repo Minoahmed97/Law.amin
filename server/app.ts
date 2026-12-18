@@ -278,10 +278,7 @@ export function createApp() {
           return;
         }
 
-        res.json({
-          task: cachedTask ? { ...cachedTask, status: 'running' } : undefined,
-          workflowStatus: runStatus,
-        });
+        res.json({ workflowStatus: runStatus });
         return;
       } catch (error) {
         res.status(404).json({
@@ -356,7 +353,7 @@ export function createApp() {
     }
 
     let lastError: unknown;
-    for (let attempt = 0; attempt < 8; attempt += 1) {
+    for (let attempt = 0; attempt < 20; attempt += 1) {
       try {
         const resumed = await resumeHook(hookToken, {
           taskId,
@@ -368,7 +365,7 @@ export function createApp() {
         return;
       } catch (error) {
         lastError = error;
-        if (attempt < 7) {
+        if (attempt < 19) {
           await new Promise((resolve) => setTimeout(resolve, 150));
         }
       }
