@@ -1,4 +1,5 @@
 import type {
+  ChatMessage,
   EditorDocumentState,
   LegalCase,
   ServerTask,
@@ -7,13 +8,14 @@ import type {
 } from '../types';
 
 const DB_NAME = 'amin_lawyer_local_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 const STORES = {
   CASES: 'cases',
   VAULT: 'vault_samples',
   SETTINGS: 'local_settings',
   TASKS: 'cached_tasks',
+  CHATS: 'legal_chat_messages',
 } as const;
 
 function openDb(): Promise<IDBDatabase> {
@@ -32,6 +34,9 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORES.TASKS)) {
         db.createObjectStore(STORES.TASKS, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORES.CHATS)) {
+        db.createObjectStore(STORES.CHATS, { keyPath: 'key' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -162,4 +167,23 @@ export async function saveLocalTask(task: ServerTask): Promise<void> {
 
 export async function deleteLocalTask(id: string): Promise<void> {
   await deleteFromStore(STORES.TASKS, id);
+}
+
+
+// Legal result chat history (IndexedDB, not localStorage)
+export async function getLocalChatMessages(key: string): Promise<ChatMessage[]> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORES.CHATS, 'readonly');
+    const req = tx.objectStore(STORES.CHATS).get(key);
+    req.onsuccess = () => {
+      const row = req.result as { key: string; messages: ChatMessage[] } | undefined;
+      resolve(Array.isArray(row?.messages) ? row.messages : []);
+    };
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function saveLocalChatMessages(key: string, messages: ChatMessage[]): Promise<void> {
+  await putInStore(STORES.CHATS, { key, messages });
 }
