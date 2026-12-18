@@ -1,4 +1,3 @@
-
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 interface SpeechRecognitionAlternative {
@@ -74,6 +73,7 @@ export function useVoiceDictation(onAppendText: (text: string) => void) {
       return;
     }
 
+    // Explicitly request microphone permission cleanly across desktop & mobile
     if (navigator.mediaDevices?.getUserMedia) {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
