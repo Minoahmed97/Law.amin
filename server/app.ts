@@ -9,6 +9,7 @@ import {
   claimFirstRunAdmin,
   clearSessionCookie,
   getAuthStatus,
+  isSessionSigningConfigured,
   issueUserSession,
   requireAuth,
   verifyLoginCredentials,
@@ -144,6 +145,10 @@ export function createApp() {
   });
 
   app.post('/api/auth/login', (req, res) => {
+    if (!isSessionSigningConfigured()) {
+      res.status(503).json({ error: 'تسجيل الدخول متوقف مؤقتاً: SESSION_SECRET غير مضبوط على الخادم' });
+      return;
+    }
     const username = String(req.body?.username || '');
     const password = String(req.body?.password || '');
 
@@ -162,6 +167,10 @@ export function createApp() {
   });
 
   app.post('/api/auth/claim', (req, res) => {
+    if (!isSessionSigningConfigured()) {
+      res.status(503).json({ error: 'لا يمكن إنشاء حساب المدير قبل ضبط SESSION_SECRET على الخادم' });
+      return;
+    }
     const username = String(req.body?.username || '');
     const password = String(req.body?.password || '');
     try {
