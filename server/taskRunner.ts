@@ -54,6 +54,42 @@ export function cancelServerTask(taskId: string): ServerTask | null {
   return saveTask(task);
 }
 
+function buildOcrDocuments(steps: TaskStepItem[]): Array<{
+  id: string; name: string; kind: 'image' | 'pdf'; text: string; pageCount: number;
+}> {
+  const grouped = new Map<string, {
+    id: string; name: string; kind: 'image' | 'pdf';
+    pages: Array<{ pageNumber: number; text: string }>;
+    texts: string[];
+  }>();
+  for (const step of steps) {
+    const text = String(step.extractedText || '').trim();
+    if (!text || step.status !== 'completed') continue;
+    const id = step.documentId || step.id;
+    const name = step.documentName || step.label;
+    const kind = step.documentKind || (step.mimeType === 'application/pdf' ? 'pdf' : 'image');
+    const group = grouped.get(id) || { id, name, kind, pages: [], texts: [] };
+    if (typeof step.pageNumber === 'number' && step.pageNumber > 0) {
+      group.pages.push({ pageNumber: step.pageNumber, text });
+    } else {
+      group.texts.push(text);
+    }
+    grouped.set(id, group);
+  }
+  return [...grouped.values()].map((group) => {
+    const orderedPages = group.pages.sort((a, b) => a.pageNumber - b.pageNumber);
+    const pageText = orderedPages.map((page) => `--- صفحة ${page.pageNumber} ---\n${page.text}`);
+    const text = [...pageText, ...group.texts].join('\n\n').trim();
+    return {
+      id: group.id,
+      name: group.name,
+      kind: group.kind,
+      text,
+      pageCount: orderedPages.length || group.texts.length,
+    };
+  });
+}
+
 function smartMergeContinuation(existing: string, nextChunk: string): string {
   const cleanExisting = existing.replace(COMPLETION_MARKER, '');
   const cleanNext = nextChunk;
@@ -374,12 +410,12 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
       // Strictly sequential: process ONLY the current pending step
       const idx = task.steps.findIndex((s) => s.status === 'pending' || s.status === 'running');
       if (idx === -1) {
-        const combinedText = task.steps
-          .map((s) => (s.extractedText ? `--- ${s.label} ---\n${s.extractedText}` : ''))
-          .filter(Boolean)
+        const documents = buildOcrDocuments(task.steps);
+        const combinedText = documents
+          .map((document) => `--- ${document.name} ---\n${document.text}`)
           .join('\n\n');
         task.status = 'completed';
-        task.result = { extractedText: combinedText };
+        task.result = { extractedText: combinedText, documents };
         persistTask(task);
         await sendPushToAll({
           title: 'أمين — اكتمل استخراج النصوص',
@@ -463,9 +499,9 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
 
       const nextIdx = task.steps.findIndex((s) => s.status === 'pending');
       if (nextIdx === -1) {
-        const combinedText = task.steps
-          .map((s) => (s.extractedText ? `--- ${s.label} ---\n${s.extractedText}` : ''))
-          .filter(Boolean)
+        const documents = buildOcrDocuments(task.steps);
+        const combinedText = documents
+          .map((document) => `--- ${document.name} ---\n${document.text}`)
           .join('\n\n');
         task.status = 'completed';
         task.result = { extractedText: combinedText };
