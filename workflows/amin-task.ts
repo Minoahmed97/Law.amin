@@ -81,12 +81,15 @@ export async function runAminTaskWorkflow(
   }
 
   const acceptedStepIds = new Set<string>();
+  const iterator = hook[Symbol.asyncIterator]();
 
   while (
     acceptedStepIds.size < pendingStepIds.length &&
     !isTerminal(task.status)
   ) {
-    const input = await hook;
+    const next = await iterator.next();
+    if (next.done) break;
+    const input = next.value;
     if (input.taskId !== task.id) continue;
     if (!pendingStepIds.includes(input.stepId)) continue;
     if (acceptedStepIds.has(input.stepId)) continue;
