@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Copy, MessageSquare, Send } from 'lucide-react';
 import type { ChatMessage, ServerTask, ServerTaskType } from '../types';
+import { getLocalChatMessages, saveLocalChatMessages } from '../lib/idb';
 import { VoiceMicButton } from './VoiceInputTools';
 
 interface ResultChatProps {
@@ -28,18 +29,32 @@ export const ResultChat: React.FC<ResultChatProps> = ({
   const storageKey = `amin_result_chat_${contextType}_${String(caseId || 'general').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
   const [mode, setMode] = useState<'edit' | 'qa' | 'extract'>('edit');
   const [input, setInput] = useState('');
-  const [messages, setMessages] = useState<ChatMessage[]>(() => {
-    try {
-      if (typeof window === 'undefined') return [];
-      const saved = window.localStorage.getItem(storageKey);
-      const parsed = saved ? JSON.parse(saved) : [];
-      return Array.isArray(parsed) ? parsed.filter((message: any) =>
-        message && (message.role === 'user' || message.role === 'assistant') &&
-        typeof message.text === 'string' && typeof message.id === 'string'
-      ) : [];
-    } catch { return []; }
-  });
-  const [loadedStorageKey, setLoadedStorageKey] = useState(storageKey);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [loadedStorageKey, setLoadedStorageKey] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    setLoadedStorageKey(null);
+    setMessages([]);
+    void getLocalChatMessages(storageKey)
+      .then((saved) => {
+        if (!active) return;
+        setMessages(saved);
+        setLoadedStorageKey(storageKey);
+      })
+      .catch((storageError) => {
+        console.warn('تعذر استعادة سجل الشات القانوني:', storageError);
+        if (active) setLoadedStorageKey(storageKey);
+      });
+    return () => { active = false; };
+  }, [storageKey]);
+
+  useEffect(() => {
+    if (loadedStorageKey !== storageKey) return;
+    void saveLocalChatMessages(storageKey, messages).catch((storageError) => {
+      console.warn('تعذر حفظ سجل الشات القانوني:', storageError);
+    });
+  }, [loadedStorageKey, messages, storageKey]);
+
   const [sending, setSending] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -81,7 +96,7 @@ export const ResultChat: React.FC<ResultChatProps> = ({
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
     const promptText = input.trim();
-    if (!promptText || sending) return;
+    if (!promptText || sending || loadedStorageKey !== storageKey) return;
 
     setError(null);
     const userMsg: ChatMessage = {
