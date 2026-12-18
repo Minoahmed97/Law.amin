@@ -5,5 +5,8 @@ export default defineConfig({
   preset: 'vercel',
   vercel: {
     entryFormat: 'node',
+    functionRules: {
+      '/api/tasks/*/stream': { supportsCancellation: true },
+    },
   },
 });
