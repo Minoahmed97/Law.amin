@@ -58,9 +58,31 @@ export function createApp() {
       return;
     }
     try {
-      const run = await start(workflowSmokeTest, []);
+      const hookToken = `amin-smoke-${crypto.randomUUID()}`;
+      const run = await start(workflowSmokeTest, [hookToken]);
+      const chunks = [
+        { index: 0, value: 'workflow-' },
+        { index: 1, value: 'hook-ok' },
+      ];
+
+      for (const chunk of chunks) {
+        let resumed = false;
+        for (let attempt = 0; attempt < 20; attempt += 1) {
+          try {
+            await resumeHook(hookToken, chunk);
+            resumed = true;
+            break;
+          } catch {
+            if (attempt < 19) {
+              await new Promise((resolve) => setTimeout(resolve, 100));
+            }
+          }
+        }
+        if (!resumed) throw new Error('تعذر إرسال جزء اختبار Workflow');
+      }
+
       const result = await run.returnValue;
-      res.json({ ok: true, result, runId: run.runId });
+      res.json({ ok: result === 'workflow-hook-ok', result, runId: run.runId });
     } catch (error) {
       res.status(500).json({
         error: error instanceof Error ? error.message : 'تعذر تشغيل اختبار Workflow',
