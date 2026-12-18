@@ -117,7 +117,7 @@ export function useBackgroundTasks(
       caseId?: string;
       payload: Record<string, unknown>;
       steps?: Array<{
-      id: string; label: string; fileId?: string; mimeType?: string;
+      id: string; label: string; fileId?: string; localFileId?: string; mimeType?: string;
       documentId?: string; documentName?: string; documentKind?: 'image' | 'pdf';
       pageNumber?: number; initialText?: string;
     }>;
