@@ -1,4 +1,3 @@
-
 import React, { useState } from 'react';
 import {
   Check,
@@ -240,6 +239,7 @@ export const CasesView: React.FC<CasesViewProps> = ({
                 </div>
               </div>
 
+              {/* Concise Summary Report (تقرير التلخيص لتجنب تضخم المدخلات) */}
               <div className="rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] p-3.5">
                 <div className="flex items-center justify-between gap-2 mb-1.5">
                   <span className="text-xs font-bold text-[#0F2942]">
