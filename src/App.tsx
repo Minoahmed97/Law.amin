@@ -744,9 +744,7 @@ export default function App() {
               {capabilities?.vapidEnabled && (
                 <button
                   type="button"
-                  onClick={() =>
-                    void apiFetch('/api/push/test', { method: 'POST' })
-                  }
+                  onClick={() => void notifications.testPushNotification()}
                   className="min-h-[44px] px-4 rounded-lg border border-[#CBD5E1] text-xs font-semibold text-[#0F2942] hover:bg-[#F1F5F9] cursor-pointer"
                 >
                   إرسال تجربة
