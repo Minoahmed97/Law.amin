@@ -8,8 +8,8 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
 ).toString();
 
 export interface PreparedDocumentResult {
-  localExtractedTexts: Array<{ documentId: string; documentName: string; pageNumber?: number; name: string; text: string; kind: 'word' | 'pdf_text' }>;
-  visionImages: Array<{ documentId: string; documentName: string; pageNumber?: number; documentKind: 'image' | 'pdf'; name: string; mimeType: string; base64Data: string; kind: 'image' | 'pdf_page' }>;
+  localExtractedTexts: Array<{ documentId: string; documentName: string; localFileId?: string; pageNumber?: number; name: string; text: string; kind: 'word' | 'pdf_text' }>;
+  visionImages: Array<{ documentId: string; documentName: string; localFileId?: string; pageNumber?: number; documentKind: 'image' | 'pdf'; name: string; mimeType: string; base64Data: string; kind: 'image' | 'pdf_page' }>;
 }
 
 export async function extractWordTextLocally(file: File): Promise<string> {
@@ -118,6 +118,7 @@ export interface GroupedLocalDocument {
   name: string;
   kind: 'word' | 'pdf_text';
   text: string;
+  localFileId?: string;
 }
 
 export function groupLocalExtractedTexts(
@@ -136,17 +137,17 @@ export function groupLocalExtractedTexts(
     const text = isPdf
       ? ordered.map((item) => `--- صفحة ${item.pageNumber || 1} ---\\n${item.text}`).join('\\n\\n')
       : ordered.map((item) => item.text).join('\\n\\n');
-    return { id, name: first.documentName || first.name, kind: isPdf ? 'pdf_text' : 'word', text };
+    return { id, name: first.documentName || first.name, kind: isPdf ? 'pdf_text' : 'word', text, localFileId: first.localFileId };
   });
 }
 
 export function groupOcrStepResults(steps: Array<{
   id: string; label: string; status: string; extractedText?: string;
-  documentId?: string; documentName?: string; documentKind?: 'image' | 'pdf';
+  documentId?: string; documentName?: string; localFileId?: string; documentKind?: 'image' | 'pdf';
   pageNumber?: number; mimeType?: string;
 }>): Array<{ id: string; name: string; kind: 'image' | 'pdf'; text: string; pageCount: number }> {
   const groups = new Map<string, {
-    id: string; name: string; kind: 'image' | 'pdf';
+    id: string; name: string; kind: 'image' | 'pdf'; localFileId?: string;
     pages: Array<{ pageNumber: number; text: string }>; texts: string[];
   }>();
   for (const step of steps) {
@@ -157,6 +158,7 @@ export function groupOcrStepResults(steps: Array<{
       id,
       name: step.documentName || step.label,
       kind: step.documentKind || 'image',
+      localFileId: step.localFileId,
       pages: [],
       texts: [],
     };
@@ -173,32 +175,35 @@ export function groupOcrStepResults(steps: Array<{
       kind: group.kind,
       text: [...pageText, ...group.texts].join('\\n\\n').trim(),
       pageCount: pages.length || group.texts.length,
+      localFileId: group.localFileId,
     };
   });
 }
 
-export async function prepareUploadedFiles(files: FileList | File[]): Promise<PreparedDocumentResult> {
+export async function prepareUploadedFiles(files: FileList | File[], localFileIds: string[] = []): Promise<PreparedDocumentResult> {
   const list = Array.from(files);
   const localExtractedTexts: PreparedDocumentResult['localExtractedTexts'] = [];
   const visionImages: PreparedDocumentResult['visionImages'] = [];
 
-  for (const file of list) {
+  for (const [fileIndex, file] of list.entries()) {
+    const localFileId = localFileIds[fileIndex];
     const documentId = `doc_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
     const lowerName = file.name.toLowerCase();
     if (lowerName.endsWith('.docx') || file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
       const text = await extractWordTextLocally(file);
       if (text) {
-        localExtractedTexts.push({ documentId, documentName: file.name, name: file.name, text, kind: 'word' });
+        localExtractedTexts.push({ documentId, documentName: file.name, localFileId, name: file.name, text, kind: 'word' });
       }
     } else if (lowerName.endsWith('.pdf') || file.type === 'application/pdf') {
       const pdfRes = await processPdfFile(file, documentId);
       for (const tp of pdfRes.textPages) {
-        localExtractedTexts.push({ documentId, documentName: file.name, pageNumber: tp.pageNumber, name: tp.name, text: tp.text, kind: 'pdf_text' });
+        localExtractedTexts.push({ documentId, documentName: file.name, localFileId, pageNumber: tp.pageNumber, name: tp.name, text: tp.text, kind: 'pdf_text' });
       }
       for (const ip of pdfRes.imagePages) {
         visionImages.push({
           documentId: ip.documentId,
           documentName: ip.documentName,
+          localFileId,
           pageNumber: ip.pageNumber,
           documentKind: 'pdf',
           name: ip.name,
@@ -212,6 +217,7 @@ export async function prepareUploadedFiles(files: FileList | File[]): Promise<Pr
       visionImages.push({
         documentId,
         documentName: file.name,
+        localFileId,
         documentKind: 'image',
         name: file.name,
         mimeType: compressed.mimeType,
