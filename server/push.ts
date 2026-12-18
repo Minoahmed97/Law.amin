@@ -71,7 +71,7 @@ export async function sendPushToSubscription(
   },
 ) {
   if (!subscription || !ensureVapid()) {
-    return { sent: 0, configured: Boolean(subscription) && false };
+    return { sent: 0, configured: false };
   }
 
   try {
