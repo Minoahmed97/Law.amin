@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch, apiStream } from '../lib/api';
 import {
   deleteLocalTask,
-  deleteLocalDocumentFile,
   getLocalDocumentFile,
   listLocalTasks,
   saveLocalTask,
@@ -40,6 +39,7 @@ export function useBackgroundTasks(
   const [tasks, setTasks] = useState<ServerTask[]>([]);
   const notifiedIdsRef = useRef<Set<string>>(new Set());
   const steppingIdsRef = useRef<Set<string>>(new Set());
+  const startingIdsRef = useRef<Set<string>>(new Set());
   const onNotifyRef = useRef(onNotifyComplete);
   onNotifyRef.current = onNotifyComplete;
 
@@ -273,7 +273,8 @@ export function useBackgroundTasks(
     const unfinished = tasks.filter(
       (task) =>
         (task.status === 'queued' || task.status === 'running' || task.status === 'continuing') &&
-        !steppingIdsRef.current.has(task.id),
+        !steppingIdsRef.current.has(task.id) &&
+        !startingIdsRef.current.has(task.id),
     );
     if (unfinished.length > 0) {
       const oldest = unfinished[unfinished.length - 1];
@@ -309,9 +310,11 @@ export function useBackgroundTasks(
     });
 
     let task = createdTask;
-    await updateTaskLocally(task);
+    startingIdsRef.current.add(task.id);
+    try {
+      await updateTaskLocally(task);
 
-    for (const input of stepInputs) {
+      for (const input of stepInputs) {
       if (!task.workflowHookToken) {
         throw new Error('لم يستلم التطبيق رمز استكمال مهمة OCR من الخادم');
       }
@@ -330,7 +333,10 @@ export function useBackgroundTasks(
           step.id === input.stepId ? { ...step, inputSubmitted: true } : step,
         ),
       };
-      await updateTaskLocally(task);
+        await updateTaskLocally(task);
+      }
+    } finally {
+      startingIdsRef.current.delete(task.id);
     }
 
     return driveTask(task);
@@ -359,14 +365,7 @@ export function useBackgroundTasks(
     await deleteLocalTask(id);
     setTasks((previous) => previous.filter((item) => item.id !== id));
     await apiFetch(`/api/tasks/${id}`, { method: 'DELETE' }).catch(() => {});
-    if (task?.type === 'ocr_batch') {
-      for (const step of task.steps) {
-        if (step.localFileId) {
-          // Original documents are retained for the case; removing a task must not erase them.
-          continue;
-        }
-      }
-    }
+    // Original documents are retained in IndexedDB with the case, even when a task is removed.
   }, [tasks]);
 
   return {
