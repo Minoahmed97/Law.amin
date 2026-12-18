@@ -124,7 +124,8 @@ export function getAuthStatus(req: Request) {
     authenticated: verified.valid,
     username: verified.username || null,
     envConfigured: envAuth.configured,
-    needsFirstRunClaim: !envAuth.configured && !claimed,
+    needsFirstRunClaim: process.env.VERCEL !== '1' && !envAuth.configured && !claimed,
+    authSetupRequired: process.env.VERCEL === '1' && !envAuth.configured,
     sessionSecretConfigured: isSessionSigningConfigured(),
   };
 }
@@ -138,6 +139,8 @@ export function verifyLoginCredentials(username: string, password: string): bool
     );
   }
 
+  // A first-run claim stored in /tmp is not durable or safe on serverless instances.
+  if (process.env.VERCEL === '1') return false;
   const claimed = getClaimedAdmin();
   if (!claimed) return false;
   if (!sha256Equal(username.trim(), claimed.username)) return false;
@@ -147,6 +150,9 @@ export function verifyLoginCredentials(username: string, password: string): bool
 }
 
 export function claimFirstRunAdmin(username: string, password: string): boolean {
+  if (process.env.VERCEL === '1') {
+    throw new Error('على Vercel يجب ضبط APP_USERNAME وAPP_PASSWORD كمتغيرات بيئة ثابتة بدلاً من إنشاء مدير داخل تخزين مؤقت.');
+  }
   if (!isSessionSigningConfigured()) {
     throw new Error('يجب ضبط SESSION_SECRET على الخادم قبل إنشاء حساب المدير');
   }
