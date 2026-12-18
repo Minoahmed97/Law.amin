@@ -82,7 +82,27 @@ export function createApp() {
       }
 
       const result = await run.returnValue;
-      res.json({ ok: result === 'workflow-hook-ok', result, runId: run.runId });
+      const now = new Date().toISOString();
+      const smokeTask: ServerTask = {
+        id: `workflow-smoke-task-${crypto.randomUUID()}`,
+        type: 'ocr_batch',
+        title: 'Workflow task smoke test',
+        status: 'queued',
+        steps: [],
+        payload: {},
+        createdAt: now,
+        updatedAt: now,
+      };
+      const taskRun = await start(runAminTaskWorkflow, [smokeTask, undefined, undefined]);
+      const taskResult = (await taskRun.returnValue) as ServerTask;
+      const taskOk = taskResult.status === 'completed';
+      res.json({
+        ok: result === 'workflow-hook-ok' && taskOk,
+        result,
+        taskStatus: taskResult.status,
+        runId: run.runId,
+        taskRunId: taskRun.runId,
+      });
     } catch (error) {
       res.status(500).json({
         error: error instanceof Error ? error.message : 'تعذر تشغيل اختبار Workflow',
