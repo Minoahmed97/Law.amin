@@ -291,7 +291,7 @@ export function createServerTask(params: {
     createdAt: now,
     updatedAt: now,
   };
-  return saveTask(task);
+  return persistTask(task);
 }
 
 /**
@@ -331,7 +331,7 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
           .join('\n\n');
         task.status = 'completed';
         task.result = { extractedText: combinedText };
-        saveTask(task);
+        persistTask(task);
         await sendPushToAll({
           title: 'أمين — اكتمل استخراج النصوص',
           body: `تم استخراج النصوص من ${task.steps.length} ملف/صفحة بنجاح.`,
@@ -343,7 +343,7 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
       task.currentStepIndex = idx;
       const step = task.steps[idx];
       step.status = 'running';
-      saveTask(task);
+      persistTask(task);
 
       if (!step.fileId) {
         step.status = 'failed';
@@ -380,14 +380,14 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
             if (task.continuationCount < maxAutoContinuations) {
               task.continuationCount += 1;
               task.status = 'continuing';
-              saveTask(task);
+              persistTask(task);
               return task;
             }
             step.status = 'failed';
             step.error = 'لم يكتمل استخراج النص بعد استنفاد محاولات الاستكمال؛ لم تُعتمد النتيجة كاستخراج مكتمل.';
             task.status = 'failed';
             task.error = step.error;
-            saveTask(task);
+            persistTask(task);
             await sendPushToAll({
               title: 'أمين — تعذر إكمال استخراج النص',
               body: `تعذر إكمال استخراج ${step.label}. النتيجة الجزئية محفوظة للمراجعة.`,
@@ -403,7 +403,7 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
       if (task.steps.some((s) => s.status === 'failed')) {
         task.status = 'failed';
         task.error = task.steps.filter((s) => s.status === 'failed').map((s) => `${s.label}: ${s.error || 'تعذر استخراج الملف'}`).join('؛ ');
-        saveTask(task);
+        persistTask(task);
         await sendPushToAll({
           title: 'أمين — تعذر إكمال استخراج بعض الملفات',
           body: 'تم حفظ النصوص المستخرجة، لكن توجد ملفات لم يكتمل استخراجها.',
@@ -420,7 +420,7 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
           .join('\n\n');
         task.status = 'completed';
         task.result = { extractedText: combinedText };
-        saveTask(task);
+        persistTask(task);
         await sendPushToAll({
           title: 'أمين — اكتمل استخراج النصوص (OCR)',
           body: `تمت معالجة ${task.steps.length} ملف/صفحة بنجاح.`,
@@ -429,7 +429,7 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
       } else {
         task.currentStepIndex = nextIdx;
         task.status = 'continuing';
-        saveTask(task);
+        persistTask(task);
       }
       return task;
     }
@@ -451,12 +451,12 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
         if (task.continuationCount < maxAutoContinuations) {
           task.continuationCount += 1;
           task.status = 'continuing';
-          saveTask(task);
+          persistTask(task);
           return task;
         }
         task.status = 'failed';
         task.error = 'توقّف التوليد قبل اكتمال النتيجة بعد استنفاد محاولات الاستكمال؛ تم حفظ النص الجزئي ولم يُعتمد كنتيجة نهائية.';
-        saveTask(task);
+        persistTask(task);
         await sendPushToAll({
           title: 'أمين — لم تكتمل المهمة',
           body: 'تم حفظ النص الجزئي، لكن تعذر اعتماد النتيجة كمكتملة. أعد المحاولة لاحقاً.',
@@ -473,7 +473,7 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
         draftingPrompt: parsed.draftingPrompt,
         modelUsed: res.modelUsed,
       };
-      saveTask(task);
+      persistTask(task);
       await sendPushToAll({
         title: 'أمين — اكتمل التفنيد القانوني',
         body: `تم إعداد تقرير التفنيد وتحديد العمل القانوني: ${parsed.workType}`,
@@ -499,12 +499,12 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
         if (task.continuationCount < maxAutoContinuations) {
           task.continuationCount += 1;
           task.status = 'continuing';
-          saveTask(task);
+          persistTask(task);
           return task;
         }
         task.status = 'failed';
         task.error = 'توقّف التوليد قبل اكتمال النتيجة بعد استنفاد محاولات الاستكمال؛ تم حفظ النص الجزئي ولم يُعتمد كنتيجة نهائية.';
-        saveTask(task);
+        persistTask(task);
         await sendPushToAll({
           title: 'أمين — لم تكتمل المهمة',
           body: 'تم حفظ النص الجزئي، لكن تعذر اعتماد النتيجة كمكتملة. أعد المحاولة لاحقاً.',
@@ -520,7 +520,7 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
         workType: String(task.payload.workType || ''),
         modelUsed: res.modelUsed,
       };
-      saveTask(task);
+      persistTask(task);
       await sendPushToAll({
         title: 'أمين — اكتملت الصياغة القانونية',
         body: `تم إنجاز الصياغة المطلوبة وهي جاهزة للمراجعة والنقل إلى المحرر.`,
@@ -544,12 +544,12 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
         if (task.continuationCount < maxAutoContinuations) {
           task.continuationCount += 1;
           task.status = 'continuing';
-          saveTask(task);
+          persistTask(task);
           return task;
         }
         task.status = 'failed';
         task.error = 'توقّف التوليد قبل اكتمال النتيجة بعد استنفاد محاولات الاستكمال؛ تم حفظ النص الجزئي ولم يُعتمد كنتيجة نهائية.';
-        saveTask(task);
+        persistTask(task);
         await sendPushToAll({
           title: 'أمين — لم تكتمل المهمة',
           body: 'تم حفظ النص الجزئي، لكن تعذر اعتماد النتيجة كمكتملة. أعد المحاولة لاحقاً.',
@@ -559,7 +559,7 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
       }
       task.status = 'completed';
       task.result = { styleProfile: cleanCompletionMarker(task.partialText) };
-      saveTask(task);
+      persistTask(task);
       return task;
     }
 
@@ -578,12 +578,12 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
         if (task.continuationCount < maxAutoContinuations) {
           task.continuationCount += 1;
           task.status = 'continuing';
-          saveTask(task);
+          persistTask(task);
           return task;
         }
         task.status = 'failed';
         task.error = 'توقّف التوليد قبل اكتمال النتيجة بعد استنفاد محاولات الاستكمال؛ تم حفظ النص الجزئي ولم يُعتمد كنتيجة نهائية.';
-        saveTask(task);
+        persistTask(task);
         await sendPushToAll({
           title: 'أمين — لم تكتمل المهمة',
           body: 'تم حفظ النص الجزئي، لكن تعذر اعتماد النتيجة كمكتملة. أعد المحاولة لاحقاً.',
@@ -593,7 +593,7 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
       }
       task.status = 'completed';
       task.result = { summary: cleanCompletionMarker(task.partialText) };
-      saveTask(task);
+      persistTask(task);
       return task;
     }
 
@@ -612,12 +612,12 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
         if (task.continuationCount < maxAutoContinuations) {
           task.continuationCount += 1;
           task.status = 'continuing';
-          saveTask(task);
+          persistTask(task);
           return task;
         }
         task.status = 'failed';
         task.error = 'توقّف التوليد قبل اكتمال النتيجة بعد استنفاد محاولات الاستكمال؛ تم حفظ النص الجزئي ولم يُعتمد كنتيجة نهائية.';
-        saveTask(task);
+        persistTask(task);
         await sendPushToAll({
           title: 'أمين — لم تكتمل المهمة',
           body: 'تم حفظ النص الجزئي، لكن تعذر اعتماد النتيجة كمكتملة. أعد المحاولة لاحقاً.',
@@ -641,7 +641,7 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
         task.result = { actionMode: built.mode, reply: cleaned };
       }
       task.status = 'completed';
-      saveTask(task);
+      persistTask(task);
       return task;
     }
 
@@ -661,7 +661,7 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
       message: task.error.slice(0, 350),
       at: new Date().toISOString(),
     });
-    saveTask(task);
+    persistTask(task);
     return task;
   } finally {
     if (activeTaskControllers.get(taskId) === controller) activeTaskControllers.delete(taskId);
