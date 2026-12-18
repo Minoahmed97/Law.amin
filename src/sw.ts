@@ -22,7 +22,7 @@ self.addEventListener('push', (event) => {
   }
 
   const title = data.title || 'أمين — إشعار مهمة';
-  const options: NotificationOptions & { vibrate: number[] } = {
+  const options: NotificationOptions = {
     body: data.body || 'اكتملت معالجة المهمة في الخلفية.',
     icon: '/pwa-192x192.png',
     badge: '/pwa-192x192.png',
