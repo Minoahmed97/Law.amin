@@ -37,7 +37,7 @@ interface RefutationViewProps {
     caseId?: string;
     payload: Record<string, unknown>;
     steps?: Array<{
-      id: string; label: string; fileId?: string; mimeType?: string;
+      id: string; label: string; fileId?: string; localFileId?: string; mimeType?: string;
       documentId?: string; documentName?: string; documentKind?: 'image' | 'pdf';
       pageNumber?: number; initialText?: string;
     }>;
@@ -96,7 +96,7 @@ export const RefutationView: React.FC<RefutationViewProps> = ({
 
     for (const ocrTask of candidates) {
       const resultDocuments = Array.isArray(ocrTask.result?.documents)
-        ? ocrTask.result.documents as Array<{ id: string; name: string; kind: 'image' | 'pdf'; text: string }>
+        ? ocrTask.result.documents as Array<{ id: string; name: string; kind: 'image' | 'pdf'; text: string; localFileId?: string }>
         : groupOcrStepResults(ocrTask.steps);
       const newDocs: UploadedDocMeta[] = resultDocuments
         .filter((document) => document.text?.trim())
@@ -105,6 +105,7 @@ export const RefutationView: React.FC<RefutationViewProps> = ({
           name: document.name,
           kind: document.kind === 'pdf' ? 'pdf_page' : 'image',
           extractedText: document.text,
+          localFileId: document.localFileId,
           createdAt: ocrTask.updatedAt || new Date().toISOString(),
         }));
 
@@ -187,8 +188,8 @@ export const RefutationView: React.FC<RefutationViewProps> = ({
 
     try {
       // Persist every original file on this device before extraction or network transfer.
-      await saveLocalDocumentFiles(activeCase.id, files);
-      const prepared = await prepareUploadedFiles(files);
+      const savedLocalFiles = await saveLocalDocumentFiles(activeCase.id, files);
+      const prepared = await prepareUploadedFiles(files, savedLocalFiles.map((item) => item.id));
       const visionDocumentIds = new Set(prepared.visionImages.map((image) => image.documentId));
       const localDocuments = groupLocalExtractedTexts(prepared.localExtractedTexts, visionDocumentIds);
 
@@ -198,6 +199,7 @@ export const RefutationView: React.FC<RefutationViewProps> = ({
           name: document.name,
           kind: document.kind,
           extractedText: document.text,
+          localFileId: document.localFileId,
           createdAt: new Date().toISOString(),
         }));
         onUpdateCase((prev) => {
@@ -231,6 +233,7 @@ export const RefutationView: React.FC<RefutationViewProps> = ({
             label: item.name,
             documentId: item.documentId,
             documentName: item.documentName,
+            localFileId: item.localFileId,
             documentKind: 'pdf' as const,
             pageNumber: item.pageNumber,
             initialText: item.text,
@@ -254,6 +257,7 @@ export const RefutationView: React.FC<RefutationViewProps> = ({
             id: `ocr_${Date.now()}_${i}`,
             label: img.name,
             fileId: uploaded.file.id,
+            localFileId: img.localFileId,
             mimeType: img.mimeType,
             documentId: img.documentId,
             documentName: img.documentName,
