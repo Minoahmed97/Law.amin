@@ -18,7 +18,7 @@ export async function extractWordTextLocally(file: File): Promise<string> {
   return result.value.trim();
 }
 
-async function compressImageFileToBase64(file: File): Promise<{
+async function compressImageFileToBase64(file: File, includeVisionData = true): Promise<{
   mimeType: string;
   base64Data: string;
 }> {
@@ -218,9 +218,9 @@ export async function prepareUploadedFiles(
         });
       }
     } else if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp)$/i.test(lowerName)) {
-      const compressed = includeVisionData
-        ? await compressImageFileToBase64(file)
-        : { mimeType: 'image/jpeg', base64Data: '' };
+      // Decode and validate the image now, but only encode payload bytes
+      // when a caller explicitly needs to send the page to Gemini.
+      const compressed = await compressImageFileToBase64(file, includeVisionData);
       visionImages.push({
         documentId,
         documentName: file.name,
