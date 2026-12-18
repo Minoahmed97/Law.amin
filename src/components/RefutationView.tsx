@@ -34,7 +34,11 @@ interface RefutationViewProps {
     title: string;
     caseId?: string;
     payload: Record<string, unknown>;
-    steps?: Array<{ id: string; label: string; fileId?: string; mimeType?: string }>;
+    steps?: Array<{
+      id: string; label: string; fileId?: string; mimeType?: string;
+      documentId?: string; documentName?: string; documentKind?: 'image' | 'pdf';
+      pageNumber?: number; initialText?: string;
+    }>;
   }) => Promise<ServerTask>;
 }
 
