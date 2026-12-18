@@ -9,12 +9,6 @@ import {
 import { prepareUploadedFiles } from '../lib/docExtract';
 import type { ServerTask, ServerTaskType } from '../types';
 
-interface WorkflowStepInput {
-  stepId: string;
-  base64Data: string;
-  mimeType: string;
-}
-
 const OCR_INPUT_CHUNK_SIZE = 3_000_000;
 
 async function submitWorkflowOcrInput(
@@ -176,9 +170,11 @@ export function useBackgroundTasks(
         throw new Error(`تعذر إعادة تجهيز صفحة OCR من الملف «${asset.name}».`);
       }
 
+      const pageBase64 = image.base64Data;
+      image.base64Data = '';
       await submitWorkflowOcrInput(current, {
         stepId: step.id,
-        base64Data: image.base64Data,
+        base64Data: pageBase64,
         mimeType: image.mimeType,
       });
 
@@ -340,9 +336,8 @@ export function useBackgroundTasks(
       pageNumber?: number;
       initialText?: string;
     }>;
-    stepInputs?: WorkflowStepInput[];
   }): Promise<ServerTask> => {
-    const { stepInputs = [], ...taskParams } = params;
+    const taskParams = params;
     let pushSubscription:
       | { endpoint: string; keys: { p256dh: string; auth: string } }
       | undefined;
@@ -372,16 +367,6 @@ export function useBackgroundTasks(
     try {
       await updateTaskLocally(task);
 
-      for (const input of stepInputs) {
-        await submitWorkflowOcrInput(task, input);
-        task = {
-          ...task,
-          steps: task.steps.map((step) =>
-            step.id === input.stepId ? { ...step, inputSubmitted: true } : step,
-          ),
-        };
-        await updateTaskLocally(task);
-      }
     } finally {
       startingIdsRef.current.delete(task.id);
     }
