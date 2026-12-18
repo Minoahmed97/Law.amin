@@ -1,9 +1,5 @@
 name: Preview branch verification
 
-concurrency:
-  group: amin-preview-verification-${{ github.ref }}
-  cancel-in-progress: true
-
 on:
   push:
     branches:
