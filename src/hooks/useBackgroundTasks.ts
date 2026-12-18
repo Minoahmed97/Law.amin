@@ -129,6 +129,16 @@ export function useBackgroundTasks(
     [driveTask]
   );
 
+  const cancelTask = useCallback(async (id: string): Promise<ServerTask> => {
+    const data = await apiFetch<{ task: ServerTask }>(`/api/tasks/${id}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    await saveLocalTask(data.task);
+    setTasks((prev) => [data.task, ...prev.filter((t) => t.id !== id)]);
+    return data.task;
+  }, []);
+
   const removeTask = useCallback(async (id: string) => {
     await deleteLocalTask(id);
     setTasks((prev) => prev.filter((t) => t.id !== id));
@@ -139,6 +149,7 @@ export function useBackgroundTasks(
     tasks,
     startTask,
     refreshTasks,
+    cancelTask,
     removeTask,
   };
 }
