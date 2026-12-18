@@ -43,6 +43,6 @@ jobs:
           test -s /tmp/amin-health.json
           curl -fsS http://127.0.0.1:4173/ > /dev/null
           curl -fsS http://127.0.0.1:4173/api/workflow-smoke > /tmp/amin-workflow.json
-          grep -q 'workflow-step-executed' /tmp/amin-workflow.json
+          grep -q 'workflow-hook-ok' /tmp/amin-workflow.json
           cat /tmp/amin-health.json
           cat /tmp/amin-workflow.json
