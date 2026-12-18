@@ -7,7 +7,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import { prepareUploadedFiles } from '../lib/docExtract';
+import { groupLocalExtractedTexts, groupOcrStepResults, prepareUploadedFiles } from '../lib/docExtract';
 import type {
   DraftingPath,
   LegalCase,
@@ -110,24 +110,31 @@ export const DraftingView: React.FC<DraftingViewProps> = ({
     );
     if (!completedOcr) return;
     appliedTaskIdsRef.current.add(completedOcr.id);
-    const extracted = String(completedOcr.result?.extractedText || '').trim();
-    if (!extracted) return;
-
-    const newDocs: UploadedDocMeta[] = completedOcr.steps
-      .filter((s) => s.extractedText)
-      .map((s) => ({
-        id: s.id,
-        name: s.label,
-        kind: 'image',
-        extractedText: s.extractedText || '',
-        createdAt: new Date().toISOString(),
+    const resultDocuments = Array.isArray(completedOcr.result?.documents)
+      ? completedOcr.result.documents as Array<{ id: string; name: string; kind: 'image' | 'pdf'; text: string }>
+      : groupOcrStepResults(completedOcr.steps);
+    const newDocs: UploadedDocMeta[] = resultDocuments
+      .filter((document) => document.text?.trim())
+      .map((document) => ({
+        id: document.id,
+        name: document.name,
+        kind: document.kind === 'pdf' ? 'pdf_page' : 'image',
+        extractedText: document.text,
+        createdAt: completedOcr.updatedAt || new Date().toISOString(),
       }));
+    if (!newDocs.length) return;
 
-    onUpdateCase((prev) => ({
-      ...prev,
-      facts: prev.facts ? `${prev.facts}\n\n${extracted}` : extracted,
-      uploadedFiles: [...prev.uploadedFiles, ...newDocs],
-    }));
+    onUpdateCase((prev) => {
+      const existingIds = new Set(prev.uploadedFiles.map((file) => file.id));
+      const unseen = newDocs.filter((file) => !existingIds.has(file.id));
+      if (!unseen.length) return prev;
+      const block = unseen.map((file) => `--- ${file.name} ---\\n${file.extractedText}`).join('\\n\\n');
+      return {
+        ...prev,
+        facts: prev.facts ? `${prev.facts}\\n\\n${block}` : block,
+        uploadedFiles: [...prev.uploadedFiles, ...unseen],
+      };
+    });
   }, [tasks, activeCase.id, onUpdateCase]);
 
   // Apply completed Drafting task result
@@ -172,33 +179,52 @@ export const DraftingView: React.FC<DraftingViewProps> = ({
 
     try {
       const prepared = await prepareUploadedFiles(files);
-      if (prepared.localExtractedTexts.length > 0) {
-        const block = prepared.localExtractedTexts
-          .map((item) => `--- ${item.name} ---\n${item.text}`)
-          .join('\n\n');
-        const metas: UploadedDocMeta[] = prepared.localExtractedTexts.map(
-          (item, idx) => ({
-            id: `dl_${Date.now()}_${idx}`,
-            name: item.name,
-            kind: item.kind,
-            extractedText: item.text,
-            createdAt: new Date().toISOString(),
-          })
-        );
-        onUpdateCase((prev) => ({
-          ...prev,
-          facts: prev.facts ? `${prev.facts}\n\n${block}` : block,
-          uploadedFiles: [...prev.uploadedFiles, ...metas],
+      const visionDocumentIds = new Set(prepared.visionImages.map((image) => image.documentId));
+      const localDocuments = groupLocalExtractedTexts(prepared.localExtractedTexts, visionDocumentIds);
+      if (localDocuments.length > 0) {
+        const metas: UploadedDocMeta[] = localDocuments.map((document) => ({
+          id: document.id,
+          name: document.name,
+          kind: document.kind,
+          extractedText: document.text,
+          createdAt: new Date().toISOString(),
         }));
+        onUpdateCase((prev) => {
+          const existingIds = new Set(prev.uploadedFiles.map((file) => file.id));
+          const unseen = metas.filter((file) => !existingIds.has(file.id));
+          if (!unseen.length) return prev;
+          const block = unseen.map((file) => `--- ${file.name} ---\\n${file.extractedText}`).join('\\n\\n');
+          return {
+            ...prev,
+            facts: prev.facts ? `${prev.facts}\\n\\n${block}` : block,
+            uploadedFiles: [...prev.uploadedFiles, ...unseen],
+          };
+        });
       }
 
       if (prepared.visionImages.length > 0) {
         const steps: Array<{
           id: string;
           label: string;
-          fileId: string;
-          mimeType: string;
-        }> = [];
+          fileId?: string;
+          mimeType?: string;
+          documentId?: string;
+          documentName?: string;
+          documentKind?: 'image' | 'pdf';
+          pageNumber?: number;
+          initialText?: string;
+        }> = prepared.localExtractedTexts
+          .filter((item) => visionDocumentIds.has(item.documentId))
+          .map((item) => ({
+            id: `${item.documentId}_page_${item.pageNumber || 1}`,
+            label: item.name,
+            documentId: item.documentId,
+            documentName: item.documentName,
+            documentKind: 'pdf' as const,
+            pageNumber: item.pageNumber,
+            initialText: item.text,
+          }));
+
         for (let i = 0; i < prepared.visionImages.length; i++) {
           const img = prepared.visionImages[i];
           setUploadStatus(
@@ -218,6 +244,10 @@ export const DraftingView: React.FC<DraftingViewProps> = ({
             label: img.name,
             fileId: uploaded.file.id,
             mimeType: img.mimeType,
+            documentId: img.documentId,
+            documentName: img.documentName,
+            documentKind: img.documentKind,
+            pageNumber: img.pageNumber,
           });
         }
         void startTask({
