@@ -20,7 +20,7 @@ import {
   getVisionKeys,
   getVisionModels,
 } from './env.ts';
-import { sendPushToAll } from './push.ts';
+import { sendPushToAll, sendPushToSubscription } from './push.ts';
 import { runGeminiConnectionDiagnostics } from './gemini.ts';
 import {
   addPushSubscription,
@@ -174,11 +174,29 @@ export function createApp() {
     res.json({ ok: true });
   });
 
-  app.post('/api/push/test', requireAuth, async (_req, res) => {
-    const result = await sendPushToAll({
-      title: 'أمين — اختبار الإشعارات',
-      body: 'إشعارات الخلفية تعمل بنجاح.',
-    });
+  app.post('/api/push/test', requireAuth, async (req, res) => {
+    const raw = req.body?.pushSubscription;
+    const subscription: PushSubscriptionPayload | undefined =
+      raw &&
+      typeof raw.endpoint === 'string' &&
+      raw.endpoint.startsWith('https://') &&
+      typeof raw.keys?.p256dh === 'string' &&
+      typeof raw.keys?.auth === 'string'
+        ? {
+            endpoint: raw.endpoint,
+            keys: { p256dh: raw.keys.p256dh, auth: raw.keys.auth },
+          }
+        : undefined;
+
+    const result = subscription
+      ? await sendPushToSubscription(subscription, {
+          title: 'أمين — اختبار الإشعارات',
+          body: 'إشعارات الخلفية تعمل بنجاح.',
+        })
+      : await sendPushToAll({
+          title: 'أمين — اختبار الإشعارات',
+          body: 'إشعارات الخلفية تعمل بنجاح.',
+        });
     res.json(result);
   });
 
