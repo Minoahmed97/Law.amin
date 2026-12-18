@@ -1,3 +1,4 @@
+
 import { useCallback, useEffect, useState } from 'react';
 import { apiFetch } from '../lib/api';
 
@@ -6,7 +7,9 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array {
   const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
   const rawData = window.atob(base64);
   const outputArray = new Uint8Array(rawData.length);
-  for (let i = 0; i < rawData.length; ++i) outputArray[i] = rawData.charCodeAt(i);
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
   return outputArray;
 }
 
@@ -18,7 +21,9 @@ export function useNotifications(vapidPublicKey: string | null, vapidEnabled: bo
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    if (typeof Notification !== 'undefined') setPermission(Notification.permission);
+    if (typeof Notification !== 'undefined') {
+      setPermission(Notification.permission);
+    }
     if ('serviceWorker' in navigator && vapidEnabled) {
       navigator.serviceWorker.ready
         .then((reg) => reg.pushManager.getSubscription())
@@ -33,12 +38,15 @@ export function useNotifications(vapidPublicKey: string | null, vapidEnabled: bo
       setStatusMessage('هذا المتصفح لا يدعم واجهة الإشعارات.');
       return false;
     }
+
     const res = await Notification.requestPermission();
     setPermission(res);
+
     if (res !== 'granted') {
       setStatusMessage('لم يتم منح إذن الإشعارات من المتصفح.');
       return false;
     }
+
     if (vapidEnabled && vapidPublicKey && 'serviceWorker' in navigator && 'PushManager' in window) {
       try {
         const reg = await navigator.serviceWorker.ready;
@@ -52,7 +60,10 @@ export function useNotifications(vapidPublicKey: string | null, vapidEnabled: bo
         const json = sub.toJSON();
         await apiFetch('/api/push/subscribe', {
           method: 'POST',
-          body: JSON.stringify({endpoint: json.endpoint, keys: json.keys}),
+          body: JSON.stringify({
+            endpoint: json.endpoint,
+            keys: json.keys,
+          }),
         });
         setPushSubscribed(true);
         setStatusMessage('تم تفعيل إشعارات التطبيق وإشعارات الدفع في الخلفية بنجاح.');
@@ -62,28 +73,38 @@ export function useNotifications(vapidPublicKey: string | null, vapidEnabled: bo
     } else {
       setStatusMessage('تم تفعيل إشعارات التطبيق عند انتهاء المهام.');
     }
+
     return true;
   }, [vapidEnabled, vapidPublicKey]);
 
   const notifyTaskComplete = useCallback(async (title: string, body: string) => {
-    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') {
+      return;
+    }
     try {
       if ('serviceWorker' in navigator) {
         const reg = await navigator.serviceWorker.ready;
         await reg.showNotification(title, {
-          body, icon: '/pwa-192x192.png', badge: '/pwa-192x192.png', dir: 'rtl', lang: 'ar',
+          body,
+          icon: '/pwa-192x192.png',
+          badge: '/pwa-192x192.png',
+          dir: 'rtl',
+          lang: 'ar',
         });
         return;
       }
-      new Notification(title, {body, icon: '/pwa-192x192.png', dir: 'rtl', lang: 'ar'});
+      new Notification(title, { body, icon: '/pwa-192x192.png', dir: 'rtl', lang: 'ar' });
     } catch {
       // ignore if restricted in preview iframe
     }
   }, []);
 
   return {
-    permission, pushSubscribed, statusMessage,
+    permission,
+    pushSubscribed,
+    statusMessage,
     clearStatusMessage: () => setStatusMessage(null),
-    requestNotificationPermission, notifyTaskComplete,
+    requestNotificationPermission,
+    notifyTaskComplete,
   };
 }
