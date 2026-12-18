@@ -218,18 +218,29 @@ export async function saveLocalDocumentFiles(
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORES.LOCAL_FILES, 'readwrite');
     const store = tx.objectStore(STORES.LOCAL_FILES);
-    const saved: LocalDocumentFile[] = list.map((file, index) => ({
-      id: `local_${Date.now()}_${Math.random().toString(36).slice(2, 10)}_${index}`,
-      caseId,
-      name: file.name,
-      mimeType: file.type || 'application/octet-stream',
-      size: file.size,
-      lastModified: file.lastModified,
-      order: index,
-      createdAt: new Date().toISOString(),
-      blob: file.slice(0, file.size, file.type || 'application/octet-stream'),
-    }));
-    for (const item of saved) store.put(item);
+    let saved: LocalDocumentFile[] = [];
+    const existingRequest = store.getAll();
+    existingRequest.onsuccess = () => {
+      const existing = existingRequest.result as LocalDocumentFile[];
+      const nextOrder =
+        existing
+          .filter((item) => item.caseId === caseId)
+          .reduce((max, item) => Math.max(max, item.order), -1) + 1;
+      const createdAt = new Date().toISOString();
+      saved = list.map((file, index) => ({
+        id: `local_${Date.now()}_${Math.random().toString(36).slice(2, 10)}_${index}`,
+        caseId,
+        name: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        size: file.size,
+        lastModified: file.lastModified,
+        order: nextOrder + index,
+        createdAt,
+        blob: file.slice(0, file.size, file.type || 'application/octet-stream'),
+      }));
+      for (const item of saved) store.put(item);
+    };
+    existingRequest.onerror = () => reject(existingRequest.error || new Error('تعذر قراءة ترتيب الملفات المحفوظة'));
     tx.oncomplete = () => resolve(saved);
     tx.onerror = () => reject(tx.error || new Error('تعذر حفظ الملفات محلياً'));
     tx.onabort = () => reject(tx.error || new Error('تم إلغاء حفظ الملفات محلياً'));
