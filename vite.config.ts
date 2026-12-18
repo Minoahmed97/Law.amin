@@ -3,11 +3,15 @@ import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
 import { defineConfig } from 'vite';
+import { nitro } from 'nitro/vite';
+import { workflow } from 'workflow/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
   return {
     plugins: [
+      nitro(),
+      workflow(),
       react(),
       tailwindcss(),
       VitePWA({
