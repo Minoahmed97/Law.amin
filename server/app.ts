@@ -98,11 +98,16 @@ export function createApp() {
       };
       const taskRun = await start(runAminTaskWorkflow, [smokeTask, undefined, undefined]);
       const taskResult = (await taskRun.returnValue) as ServerTask;
-      const taskOk = taskResult.status === 'completed';
+      const taskStreamReader = taskRun.getReadable({ startIndex: -1 }).getReader();
+      const latestSnapshot = await taskStreamReader.read();
+      await taskStreamReader.cancel().catch(() => {});
+      const streamedTask = latestSnapshot.value as ServerTask | undefined;
+      const taskOk = taskResult.status === 'completed' && streamedTask?.status === 'completed';
       res.json({
         ok: result === 'workflow-hook-ok' && taskOk,
         result,
         taskStatus: taskResult.status,
+        streamStatus: streamedTask?.status,
         runId: run.runId,
         taskRunId: taskRun.runId,
       });
