@@ -368,9 +368,9 @@ export const RefutationView: React.FC<RefutationViewProps> = ({
             <span>
               {uploadStatus ||
                 (liveOcrTask
-                  ? `معالجة مسار الصور (OCR): خطوة ${
-                      liveOcrTask.steps.filter((s) => s.status === 'completed').length
-                    } من ${liveOcrTask.steps.length} — مستمرة في الخلفية`
+                  ? `معالجة مسار الصور (OCR): ${Math.round((liveOcrTask.steps.filter((s) => s.status === 'completed').length / Math.max(1, liveOcrTask.steps.length)) * 100)}% — خطوة ${
+                       liveOcrTask.steps.filter((s) => s.status === 'completed').length
+                     } من ${liveOcrTask.steps.length} — مستمرة في الخلفية`
                   : '')}
             </span>
           </div>
