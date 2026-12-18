@@ -6,7 +6,6 @@ import {
   Loader2,
   Upload,
 } from 'lucide-react';
-import { apiFetch } from '../lib/api';
 import { saveLocalDocumentFiles } from '../lib/idb';
 import { groupLocalExtractedTexts, groupOcrStepResults, prepareUploadedFiles } from '../lib/docExtract';
 import type {
