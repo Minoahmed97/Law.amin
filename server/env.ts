@@ -5,11 +5,27 @@ dotenv.config();
 // Use only the Flash models confirmed by the project owner.
 const DEFAULT_MODELS = ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash'];
 
+function sanitizeGeminiKey(raw: string): string {
+  let clean = raw
+    .replace(/^\\uFEFF/, '')
+    .replace(/[\\u200B-\\u200D\\u2060]/g, '')
+    .trim();
+
+  if (
+    (clean.startsWith('"') && clean.endsWith('"')) ||
+    (clean.startsWith("'") && clean.endsWith("'")) ||
+    (clean.startsWith('`') && clean.endsWith('`'))
+  ) {
+    clean = clean.slice(1, -1).trim();
+  }
+  return clean;
+}
+
 function parseKeyList(raw: string | undefined): string[] {
   if (!raw) return [];
   return raw
-    .split(/[\s,;]+/)
-    .map((k) => k.trim())
+    .split(/[\\s,;]+/)
+    .map(sanitizeGeminiKey)
     .filter((k) => k.length > 0);
 }
 
@@ -19,7 +35,7 @@ function collectNumberedKeys(prefix: string): string[] {
   for (const [envKey, envVal] of Object.entries(process.env)) {
     const match = envKey.match(regex);
     if (match && envVal && envVal.trim()) {
-      entries.push({ idx: Number(match[1]), val: envVal.trim() });
+      entries.push({ idx: Number(match[1]), val: sanitizeGeminiKey(envVal) });
     }
   }
   entries.sort((a, b) => a.idx - b.idx);
