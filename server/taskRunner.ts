@@ -32,6 +32,10 @@ function persistTask(task: ServerTask): ServerTask {
     task.status = 'cancelled';
     task.error = 'تم إيقاف المهمة بواسطة المستخدم';
   }
+  if (task.type === 'ocr_batch' && task.status === 'completed') {
+    const chars = task.steps.reduce((sum, step) => sum + (step.extractedText || '').length, 0);
+    console.info('[OCR_RESULT_SAVED]', { taskId: task.id, extractedChars: chars, at: new Date().toISOString() });
+  }
   return saveTask(task);
 }
 
