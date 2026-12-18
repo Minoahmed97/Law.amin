@@ -9,6 +9,7 @@ import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
   return {
+    nitro: { serverDir: './server' },
     plugins: [
       nitro(),
       workflow(),
