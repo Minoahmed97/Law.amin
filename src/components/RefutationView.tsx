@@ -7,7 +7,6 @@ import {
   Scale,
   Upload,
 } from 'lucide-react';
-import { apiFetch } from '../lib/api';
 import { groupLocalExtractedTexts, groupOcrStepResults, prepareUploadedFiles } from '../lib/docExtract';
 import { saveLocalDocumentFiles } from '../lib/idb';
 import type {
