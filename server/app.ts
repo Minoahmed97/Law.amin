@@ -194,7 +194,9 @@ export function createApp() {
     }
 
     try {
+      console.info('[OCR_UPLOAD_RECEIVED]', { name: name.slice(0, 120), mimeType, kind, encodedChars: base64Data.length, at: new Date().toISOString() });
       const record = saveUploadedFile({ name, mimeType, kind, base64Data });
+      console.info('[OCR_FILE_PERSISTED]', { fileId: record.id, size: record.size, mimeType: record.mimeType, kind: record.kind, at: new Date().toISOString() });
       res.json({ file: record });
     } catch (err) {
       res.status(400).json({
