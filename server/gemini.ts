@@ -24,14 +24,14 @@ export interface StreamExecutionResult {
   keyIndexUsed: number;
 }
 
-function createClient(apiKey: string) {
+function createClient(apiKey: string, timeoutMs = 18000) {
   return new GoogleGenAI({
     apiKey,
     // Bound every upstream request so a stalled Google response cannot consume
     // the entire Vercel function lifetime.
     httpOptions: {
       headers: { 'User-Agent': 'amin-legal-assistant' },
-      timeout: 18000,
+      timeout: timeoutMs,
       // The SDK defaults to five HTTP attempts. This app already rotates keys/models;
       // hidden SDK retries can multiply latency until Vercel kills the function.
       retryOptions: { attempts: 1 },
@@ -355,14 +355,14 @@ async function testGeminiRequest(
   model: string,
   pool: 'general' | 'vision'
 ): Promise<void> {
-  const ai = createClient(apiKey);
+  const ai = createClient(apiKey, 9000);
   const input = pool === 'general'
     ? 'Reply with exactly: GEMINI_CONNECTION_OK'
     : [
         {
           type: 'image',
           mime_type: 'image/png',
-          data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADUlEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
+          data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAAAElFTkSuQmCC',
         },
         {
           type: 'text',
@@ -372,20 +372,31 @@ async function testGeminiRequest(
 
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
   try {
-    await Promise.race([
+    const stream = await Promise.race([
       ai.interactions.create({
         model,
         input: input as never,
         generation_config: { thinking_level: 'low' },
+        stream: true,
         store: false,
       }),
       new Promise<never>((_, reject) => {
         timeoutId = setTimeout(
-          () => reject(new Error('انتهت مهلة اختبار الاتصال بعد 10 ثوانٍ')),
-          10000
+          () => reject(new Error('انتهت مهلة اختبار اتصال Gemini بعد 9 ثوانٍ')),
+          9000
         );
       }),
     ]);
+
+    let receivedText = false;
+    for await (const event of stream) {
+      if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
+        receivedText = true;
+      }
+    }
+    if (!receivedText) {
+      throw new Error('وصل الاتصال إلى Gemini لكن لم يرجع أي نص في الاستجابة التجريبية');
+    }
   } finally {
     if (timeoutId) clearTimeout(timeoutId);
   }
