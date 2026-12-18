@@ -306,9 +306,28 @@ export function useBackgroundTasks(
     stepInputs?: WorkflowStepInput[];
   }): Promise<ServerTask> => {
     const { stepInputs = [], ...taskParams } = params;
+    let pushSubscription:
+      | { endpoint: string; keys: { p256dh: string; auth: string } }
+      | undefined;
+    try {
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        const registration = await navigator.serviceWorker.ready;
+        const subscription = await registration.pushManager.getSubscription();
+        const json = subscription?.toJSON();
+        if (json?.endpoint && json.keys?.p256dh && json.keys?.auth) {
+          pushSubscription = {
+            endpoint: json.endpoint,
+            keys: { p256dh: json.keys.p256dh, auth: json.keys.auth },
+          };
+        }
+      }
+    } catch {
+      // In-app completion notifications remain available when Web Push is unavailable.
+    }
+
     const { task: createdTask } = await apiFetch<{ task: ServerTask }>('/api/tasks/create', {
       method: 'POST',
-      body: JSON.stringify(taskParams),
+      body: JSON.stringify({ ...taskParams, pushSubscription }),
     });
 
     let task = createdTask;
