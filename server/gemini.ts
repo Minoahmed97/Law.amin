@@ -39,34 +39,27 @@ function createClient(apiKey: string, timeoutMs = 18000) {
   });
 }
 
-function isRetriablePoolError(err: unknown): boolean {
-  const msg =
-    err instanceof Error
-      ? err.message.toLowerCase()
-      : String(err).toLowerCase();
-  const status =
-    typeof err === 'object' && err !== null && 'status' in err
-      ? Number((err as { status?: number }).status)
-      : 0;
+function isQuotaExhausted(err: unknown): boolean {
+  const value = err as {
+    status?: number;
+    code?: string;
+    message?: string;
+    error?: { status?: number; code?: string; message?: string };
+  };
+  const status = Number(value?.status ?? value?.error?.status ?? 0);
+  const code = String(value?.code ?? value?.error?.code ?? '').toLowerCase();
+  const message = String(value?.message ?? value?.error?.message ?? err ?? '').toLowerCase();
 
-  if ([400, 401, 403, 404, 408, 429, 500, 502, 503, 504].includes(status)) {
-    return true;
-  }
+  // Rotate to another API key only for an explicit provider quota-exhaustion response.
+  // Timeouts, network failures, overload/503, authentication and model errors do not
+  // prove that this key has exhausted its quota.
   return (
-    msg.includes('quota') ||
-    msg.includes('resource_exhausted') ||
-    msg.includes('rate') ||
-    msg.includes('429') ||
-    msg.includes('503') ||
-    msg.includes('500') ||
-    msg.includes('overloaded') ||
-    msg.includes('unavailable') ||
-    msg.includes('timeout') ||
-    msg.includes('network') ||
-    msg.includes('fetch') ||
-    msg.includes('api_key_invalid') ||
-    msg.includes('permission_denied') ||
-    msg.includes('not_found')
+    code.includes('resource_exhausted') ||
+    message.includes('resource_exhausted') ||
+    message.includes('quota_exceeded') ||
+    message.includes('quota exceeded') ||
+    message.includes('exceeded your current quota') ||
+    (status === 429 && (message.includes('quota') || message.includes('resource exhausted')))
   );
 }
 
@@ -122,6 +115,8 @@ async function runWithKeyAndModelPool(params: {
     const keyIndex = (startOffset + kOffset) % keys.length;
     const apiKey = keys[keyIndex];
     const ai = createClient(apiKey);
+
+    let quotaExhaustedForKey = false;
 
     for (const model of models) {
       if (Date.now() - startedAt >= budgetMs) {
@@ -242,22 +237,45 @@ async function runWithKeyAndModelPool(params: {
             completed: false,
             reason: 'truncated',
             modelUsed: model,
-            keyIndexUsed: (keyIndex + 1) % keys.length,
+            keyIndexUsed: keyIndex,
           };
         }
-        // Move to the next model/key only after recording the exact provider failure.
-        if (isRetriablePoolError(err)) {
-          continue;
+        if (isQuotaExhausted(err)) {
+          quotaExhaustedForKey = true;
+          console.warn('[GEMINI_KEY_QUOTA_EXHAUSTED]', {
+            pool: params.pool,
+            keyNumber: keyIndex + 1,
+            model,
+            message: String(errorValue?.message || err).slice(0, 240),
+          });
+          break; // The only condition that permits moving to another API key.
         }
+
+        // For timeout, network, 5xx, overload, auth, or model errors, stay on
+        // this same key and try its next configured model.
+        console.warn('[GEMINI_SAME_KEY_NEXT_MODEL]', {
+          pool: params.pool,
+          keyNumber: keyIndex + 1,
+          failedModel: model,
+          reason: 'error_is_not_explicit_quota_exhaustion',
+        });
         continue;
       }
+    }
+
+    if (!quotaExhaustedForKey) {
+      const fallbackMsg =
+        lastError instanceof Error ? lastError.message : 'تعذر الاتصال بالنماذج المضبوطة على المفتاح الحالي';
+      throw new Error(
+        `تعذر استخدام نماذج المفتاح رقم ${keyIndex + 1}. لم يرد من Google نفاد حصة صريح، لذلك لم يتم الانتقال إلى مفتاح آخر. السبب: ${fallbackMsg}`
+      );
     }
   }
 
   const fallbackMsg =
-    lastError instanceof Error ? lastError.message : 'تعذر الاتصال بخدمة Gemini';
+    lastError instanceof Error ? lastError.message : 'نفدت الحصة المعلنة لجميع المفاتيح المتاحة';
   throw new Error(
-    `استُنفدت جميع المفاتيح والنماذج المتاحة في هذا المسار دون استجابة مكتملة (${fallbackMsg}).`
+    `أعلنت Google نفاد الحصة للمفاتيح التي جرت تجربتها في هذا المسار (${fallbackMsg}).`
   );
 }
 
