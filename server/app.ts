@@ -17,6 +17,7 @@ import {
   getVisionModels,
 } from './env.ts';
 import { sendPushToAll } from './push.ts';
+import { runGeminiConnectionDiagnostics } from './gemini.ts';
 import {
   addPushSubscription,
   deleteTask,
@@ -90,6 +91,30 @@ export function createApp() {
   app.post('/api/auth/logout', (req, res) => {
     clearSessionCookie(req, res);
     res.json({ ok: true });
+  });
+
+  // Admin-only live connectivity test. Never returns API keys or raw credentials.
+  app.post('/api/diagnostics/gemini', requireAuth, async (_req, res) => {
+    try {
+      const results = await runGeminiConnectionDiagnostics();
+      const general = results.filter((item) => item.pool === 'general');
+      const vision = results.filter((item) => item.pool === 'vision');
+      res.json({
+        checkedAt: new Date().toISOString(),
+        general: {
+          configuredKeys: general.length,
+          successfulKeys: general.filter((item) => item.success).length,
+          results: general,
+        },
+        vision: {
+          configuredKeys: vision.length,
+          successfulKeys: vision.filter((item) => item.success).length,
+          results: vision,
+        },
+      });
+    } catch {
+      res.status(500).json({ error: 'تعذر إكمال اختبار اتصال Gemini' });
+    }
   });
 
   // Capabilities (never exposes raw keys or passwords)
