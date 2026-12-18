@@ -175,7 +175,7 @@ async function runWithKeyAndModelPool(params: {
       });
 
       try {
-        const stream = await ai.interactions.create({
+        const stream = (await ai.interactions.create({
           model,
           input: params.input as never,
           system_instruction: params.systemInstruction,
@@ -183,7 +183,10 @@ async function runWithKeyAndModelPool(params: {
           stream: true,
           store: false,
           abortSignal: params.abortSignal,
-        } as never);
+        } as never)) as unknown as AsyncIterable<{
+          event_type: string;
+          delta: { type: string; text?: string };
+        }>;
 
         console.info('[GEMINI_STREAM_OPEN]', {
           requestTag,
