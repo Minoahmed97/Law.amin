@@ -2,14 +2,21 @@ import React, { useState } from 'react';
 import { Activity, CheckCircle2, Loader2, RefreshCw, X, XCircle } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 
+type ModelDiagnosticItem = {
+  model: string;
+  success: boolean;
+  durationMs: number;
+  statusCode?: number;
+  error?: string;
+};
+
 type DiagnosticItem = {
   pool: 'general' | 'vision';
   keyLabel: string;
   success: boolean;
   modelUsed: string | null;
   durationMs: number;
-  statusCode?: number;
-  error?: string;
+  models: ModelDiagnosticItem[];
 };
 
 type PoolResult = {
@@ -54,7 +61,7 @@ export const GeminiDiagnostics: React.FC<GeminiDiagnosticsProps> = ({ onClose })
       <div className="flex items-center justify-between gap-2">
         <h4 className="font-bold text-sm text-[#0F2942]">{title}</h4>
         <span className="text-xs text-[#475569]">
-          {pool ? `${pool.successfulKeys} / ${pool.configuredKeys} مفاتيح ناجحة` : 'لم يُختبر'}
+          {pool ? `${pool.successfulKeys} / ${pool.configuredKeys} مفاتيح بها نموذج ناجح على الأقل` : 'لم يُختبر'}
         </span>
       </div>
       {!pool || pool.results.length === 0 ? (
@@ -62,25 +69,33 @@ export const GeminiDiagnostics: React.FC<GeminiDiagnosticsProps> = ({ onClose })
       ) : (
         <div className="space-y-2">
           {pool.results.map((item) => (
-            <div key={item.keyLabel} className="flex items-start gap-2 text-xs">
-              {item.success ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-              ) : (
-                <XCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-              )}
-              <div className="min-w-0 flex-1">
-                <div className="font-semibold text-[#0F172A]">
-                  {item.keyLabel} — {item.success ? 'الاتصال ناجح' : 'فشل الاتصال'}
-                  <span className="font-normal text-[#64748B]"> · {item.durationMs} ms</span>
-                </div>
-                {item.success ? (
-                  <p className="text-[#475569] break-all">النموذج: {item.modelUsed}</p>
-                ) : (
-                  <p className="text-red-700 break-words">
-                    {item.statusCode ? `HTTP ${item.statusCode}: ` : ''}{item.error || 'تعذر الاتصال'}
-                  </p>
-                )}
+            <div key={item.keyLabel} className="rounded-md border border-[#E2E8F0] p-2 space-y-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-[#0F172A]">{item.keyLabel}</span>
+                <span className={item.success ? "text-emerald-700" : "text-red-700"}>
+                  {item.success ? `نجح ${item.models.filter((model) => model.success).length} نموذج` : 'لم ينجح أي نموذج في الاختبار'}
+                </span>
               </div>
+              {item.models.map((modelResult) => (
+                <div key={modelResult.model} className="flex items-start gap-2 text-xs pr-2">
+                  {modelResult.success ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  ) : (
+                    <XCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="font-medium text-[#334155]">
+                      {modelResult.model}
+                      <span className="font-normal text-[#64748B]"> · {modelResult.durationMs} ms</span>
+                    </div>
+                    {!modelResult.success && (
+                      <p className="text-red-700 break-words">
+                        {modelResult.statusCode ? `HTTP ${modelResult.statusCode}: ` : ''}{modelResult.error || 'تعذر الاتصال'}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              ))}
             </div>
           ))}
         </div>
