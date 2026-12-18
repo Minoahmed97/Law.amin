@@ -527,7 +527,7 @@ export async function executeTaskNextStep(
           .map((document) => `--- ${document.name} ---\n${document.text}`)
           .join('\n\n');
         task.status = 'completed';
-        task.result = { extractedText: combinedText };
+        task.result = { extractedText: combinedText, documents };
         saveProgress(task);
         await sendPushToAll({
           title: 'أمين — اكتمل استخراج النصوص (OCR)',
