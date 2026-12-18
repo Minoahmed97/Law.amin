@@ -255,6 +255,7 @@ export const RefutationView: React.FC<RefutationViewProps> = ({
           setUploadStatus(
             `تم حفظ الأصل محلياً وتجهيز صفحة ${i + 1} من ${prepared.visionImages.length} لإرسالها إلى سير المعالجة...`
           );
+          img.base64Data = '';
         }
 
         setUploadStatus(
