@@ -283,6 +283,13 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
   const { maxAutoContinuations } = getExecutionConfig();
   task.status = 'running';
   saveTask(task);
+  console.info('[AI_TASK_EXECUTION_START]', {
+    taskId,
+    taskType: task.type,
+    stepCount: task.steps.length,
+    continuationCount: task.continuationCount,
+    at: new Date().toISOString(),
+  });
 
   try {
     if (task.type === 'ocr_batch') {
@@ -595,6 +602,12 @@ export async function executeTaskNextStep(taskId: string): Promise<ServerTask> {
   } catch (err) {
     task.status = 'failed';
     task.error = err instanceof Error ? err.message : 'حدث خطأ أثناء تنفيذ المهمة';
+    console.error('[AI_TASK_EXECUTION_ERROR]', {
+      taskId,
+      taskType: task.type,
+      message: task.error.slice(0, 350),
+      at: new Date().toISOString(),
+    });
     saveTask(task);
     return task;
   }
