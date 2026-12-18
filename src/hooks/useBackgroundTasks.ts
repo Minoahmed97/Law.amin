@@ -9,6 +9,12 @@ import {
 import { prepareUploadedFiles } from '../lib/docExtract';
 import type { ServerTask, ServerTaskType } from '../types';
 
+interface WorkflowStepInput {
+  stepId: string;
+  base64Data: string;
+  mimeType: string;
+}
+
 const OCR_INPUT_CHUNK_SIZE = 3_000_000;
 
 async function submitWorkflowOcrInput(
@@ -342,7 +348,7 @@ export function useBackgroundTasks(
       | { endpoint: string; keys: { p256dh: string; auth: string } }
       | undefined;
     try {
-      if (vapidEnabled && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
         const registration = await navigator.serviceWorker.ready;
         const subscription = await registration.pushManager.getSubscription();
         const json = subscription?.toJSON();
