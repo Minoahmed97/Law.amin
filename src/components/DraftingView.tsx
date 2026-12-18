@@ -122,6 +122,7 @@ export const DraftingView: React.FC<DraftingViewProps> = ({
         name: document.name,
         kind: document.kind === 'pdf' ? 'pdf_page' : 'image',
         extractedText: document.text,
+        localFileId: document.localFileId,
         createdAt: completedOcr.updatedAt || new Date().toISOString(),
       }));
     if (!newDocs.length) return;
@@ -216,6 +217,7 @@ export const DraftingView: React.FC<DraftingViewProps> = ({
           id: string;
           label: string;
           fileId?: string;
+          localFileId?: string;
           mimeType?: string;
           documentId?: string;
           documentName?: string;
