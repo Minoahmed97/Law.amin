@@ -111,12 +111,12 @@ export function createApp() {
         checkedAt: new Date().toISOString(),
         general: {
           configuredKeys: general.length,
-          successfulKeys: general.filter((item) => item.success).length,
+          successfulKeys: new Set(general.filter((item) => item.success).map((item) => item.keyLabel)).size,
           results: general,
         },
         vision: {
           configuredKeys: vision.length,
-          successfulKeys: vision.filter((item) => item.success).length,
+          successfulKeys: new Set(vision.filter((item) => item.success).map((item) => item.keyLabel)).size,
           results: vision,
         },
       });
