@@ -268,3 +268,109 @@ export async function runGeneralTextStep(params: {
     startKeyIndex: params.keyOffset,
   });
 }
+
+
+export interface GeminiDiagnosticResult {
+  pool: 'general' | 'vision';
+  keyLabel: string;
+  success: boolean;
+  modelUsed: string | null;
+  durationMs: number;
+  statusCode?: number;
+  error?: string;
+}
+
+function diagnosticError(err: unknown): { statusCode?: number; message: string } {
+  const value = err as { status?: number; code?: string; message?: string };
+  const statusCode = Number.isFinite(Number(value?.status)) ? Number(value.status) : undefined;
+  const raw = String(value?.message || value?.code || 'تعذر الاتصال بخدمة Gemini');
+  const safe = raw
+    .replace(/AIza[\w-]{20,}/g, '[مخفي]')
+    .replace(/key=[^&\s]+/gi, 'key=[مخفي]')
+    .replace(/https?:\/\/[^\s]+/g, '[رابط محذوف]')
+    .slice(0, 180);
+  return { statusCode, message: safe };
+}
+
+async function testGeminiRequest(
+  apiKey: string,
+  model: string,
+  pool: 'general' | 'vision'
+): Promise<void> {
+  const ai = createClient(apiKey);
+  const input = pool === 'general'
+    ? 'Reply with exactly: GEMINI_CONNECTION_OK'
+    : [
+        {
+          type: 'image',
+          mime_type: 'image/png',
+          data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADUlEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
+        },
+        {
+          type: 'text',
+          text: 'اختبار اتصال تقني فقط: هل استطعت استلام الصورة؟ أجب بكلمة OK.',
+        },
+      ];
+
+  await Promise.race([
+    ai.interactions.create({
+      model,
+      input: input as never,
+      store: false,
+    }),
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error('انتهت مهلة اختبار الاتصال بعد 10 ثوانٍ')), 10000)
+    ),
+  ]);
+}
+
+export async function runGeminiConnectionDiagnostics(): Promise<GeminiDiagnosticResult[]> {
+  const pools = [
+    {
+      pool: 'general' as const,
+      keys: getGeneralKeys(),
+      models: getGeneralModels(),
+    },
+    {
+      pool: 'vision' as const,
+      keys: getVisionKeys(),
+      models: getVisionModels(),
+    },
+  ];
+
+  const checks = pools.flatMap(({ pool, keys, models }) =>
+    keys.map(async (key, index): Promise<GeminiDiagnosticResult> => {
+      const startedAt = Date.now();
+      let lastError: { statusCode?: number; message: string } = {
+        message: 'لم تنجح أي محاولة اتصال',
+      };
+
+      for (const model of models) {
+        try {
+          await testGeminiRequest(key, model, pool);
+          return {
+            pool,
+            keyLabel: `مفتاح ${index + 1}`,
+            success: true,
+            modelUsed: model,
+            durationMs: Date.now() - startedAt,
+          };
+        } catch (err) {
+          lastError = diagnosticError(err);
+        }
+      }
+
+      return {
+        pool,
+        keyLabel: `مفتاح ${index + 1}`,
+        success: false,
+        modelUsed: null,
+        durationMs: Date.now() - startedAt,
+        ...(lastError.statusCode ? { statusCode: lastError.statusCode } : {}),
+        error: lastError.message,
+      };
+    })
+  );
+
+  return Promise.all(checks);
+}
