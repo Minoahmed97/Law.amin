@@ -9,8 +9,13 @@ import {
   type PushSubscriptionPayload,
 } from '../server/push.ts';
 
-interface OcrWorkflowInput extends TaskStepInputData {
+interface OcrWorkflowInput {
   taskId: string;
+  stepId: string;
+  chunkIndex: number;
+  chunkCount: number;
+  chunkData: string;
+  mimeType: string;
 }
 
 function isTerminal(status: ServerTask['status']): boolean {
@@ -125,9 +130,44 @@ export async function runAminTaskWorkflow(
       throw new Error('ترتيب ملفات OCR لا يطابق ترتيب المهمة');
     }
 
+    if (
+      !Number.isInteger(input.chunkCount) ||
+      input.chunkCount < 1 ||
+      input.chunkCount > 100 ||
+      input.chunkIndex !== 0
+    ) {
+      throw new Error('بيانات تقسيم صفحة OCR غير صالحة');
+    }
+
+    let combinedBase64 = input.chunkData;
+    let nextChunkIndex = 1;
+    while (nextChunkIndex < input.chunkCount) {
+      const chunkResult = await iterator.next();
+      if (chunkResult.done) break;
+      const chunk = chunkResult.value;
+      if (chunk.taskId !== task.id) continue;
+      if (chunk.stepId !== input.stepId) {
+        if (acceptedStepIds.has(chunk.stepId)) continue;
+        throw new Error('وصل جزء OCR من ملف آخر قبل اكتمال الصفحة الحالية');
+      }
+      if (chunk.chunkCount !== input.chunkCount) {
+        throw new Error('عدد أجزاء صفحة OCR غير متطابق');
+      }
+      if (chunk.chunkIndex < nextChunkIndex) continue;
+      if (chunk.chunkIndex !== nextChunkIndex) {
+        throw new Error('ترتيب أجزاء صفحة OCR غير صحيح');
+      }
+      combinedBase64 += chunk.chunkData;
+      nextChunkIndex += 1;
+    }
+
+    if (nextChunkIndex !== input.chunkCount) {
+      throw new Error('لم تصل جميع أجزاء صفحة OCR');
+    }
+
     const stepInput: TaskStepInputData = {
       stepId: input.stepId,
-      base64Data: input.base64Data,
+      base64Data: combinedBase64,
       mimeType: input.mimeType,
     };
 
