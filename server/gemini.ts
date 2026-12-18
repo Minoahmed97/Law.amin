@@ -253,7 +253,7 @@ async function runWithKeyAndModelPool(params: {
           status: errorValue?.status || null,
           code: errorValue?.code || null,
           message: String(errorValue?.message || err || 'Unknown Gemini error')
-            .replace(/AIza[\\w-]{20,}/g, '[REDACTED]')
+            .replace(/AIza[\w-]{20,}/g, '[REDACTED]')
             .slice(0, 300),
           outputChars: accumulated.length,
         });
@@ -414,9 +414,9 @@ function diagnosticError(err: unknown): { statusCode?: number; message: string }
   const statusCode = Number(value?.status ?? value?.error?.status);
   const raw = String(value?.message || value?.error?.message || value?.code || 'تعذر الاتصال بخدمة Gemini');
   const safe = raw
-    .replace(/AIza[\\w-]{20,}/g, '[مخفي]')
-    .replace(/key=[^&\\s]+/gi, 'key=[مخفي]')
-    .replace(/https?:\\/\\/[^\\s]+/g, '[رابط محذوف]')
+    .replace(/AIza[\w-]{20,}/g, '[مخفي]')
+    .replace(/key=[^&\s]+/gi, 'key=[مخفي]')
+    .replace(/https?:\/\/[^\s]+/g, '[رابط محذوف]')
     .slice(0, 180);
   return { ...(Number.isFinite(statusCode) && statusCode > 0 ? { statusCode } : {}), message: safe };
 }
