@@ -57,16 +57,10 @@ export function useNotifications(vapidPublicKey: string | null, vapidEnabled: bo
             applicationServerKey: urlBase64ToUint8Array(vapidPublicKey) as BufferSource,
           });
         }
-        const json = sub.toJSON();
-        await apiFetch('/api/push/subscribe', {
-          method: 'POST',
-          body: JSON.stringify({
-            endpoint: json.endpoint,
-            keys: json.keys,
-          }),
-        });
+        // Keep the subscription on this device. It is passed directly to each
+        // Workflow run when a task starts, so no server-side subscription store is needed.
         setPushSubscribed(true);
-        setStatusMessage('تم تفعيل إشعارات التطبيق وإشعارات الدفع في الخلفية بنجاح.');
+        setStatusMessage('تم تفعيل إشعارات الخلفية على هذا الجهاز؛ سيرسل التطبيق الاشتراك مع كل مهمة.');
       } catch {
         setStatusMessage('تم تفعيل إشعارات المتصفح. تأكد من ضبط مفاتيح VAPID على Vercel لدفع الخلفية.');
       }
