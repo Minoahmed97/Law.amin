@@ -8,8 +8,8 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
 ).toString();
 
 export interface PreparedDocumentResult {
-  localExtractedTexts: Array<{ name: string; text: string; kind: 'word' | 'pdf_text' }>;
-  visionImages: Array<{ name: string; mimeType: string; base64Data: string; kind: 'image' | 'pdf_page' }>;
+  localExtractedTexts: Array<{ documentId: string; documentName: string; pageNumber?: number; name: string; text: string; kind: 'word' | 'pdf_text' }>;
+  visionImages: Array<{ documentId: string; documentName: string; pageNumber?: number; documentKind: 'image' | 'pdf'; name: string; mimeType: string; base64Data: string; kind: 'image' | 'pdf_page' }>;
 }
 
 export async function extractWordTextLocally(file: File): Promise<string> {
@@ -59,9 +59,9 @@ async function compressImageFileToBase64(file: File): Promise<{
   });
 }
 
-async function processPdfFile(file: File): Promise<{
+async function processPdfFile(file: File, documentId: string): Promise<{
   textPages: Array<{ name: string; text: string }>;
-  imagePages: Array<{ name: string; mimeType: string; base64Data: string }>;
+  imagePages: Array<{ documentId: string; documentName: string; pageNumber: number; name: string; mimeType: string; base64Data: string }>;
 }> {
   const buffer = await file.arrayBuffer();
   const pdf = await pdfjsLib.getDocument({ data: buffer }).promise;
@@ -80,6 +80,9 @@ async function processPdfFile(file: File): Promise<{
     // If page has meaningful selectable text (>= 40 non-space chars), use direct text extraction
     if (extracted.replace(/\s/g, '').length >= 40) {
       textPages.push({
+        documentId,
+        documentName: file.name,
+        pageNumber: pageNum,
         name: `${file.name} (صفحة ${pageNum})`,
         text: extracted,
       });
@@ -96,6 +99,9 @@ async function processPdfFile(file: File): Promise<{
         await page.render({ canvasContext: ctx, viewport, canvas }).promise;
         const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
         imagePages.push({
+          documentId,
+          documentName: file.name,
+          pageNumber: pageNum,
           name: `${file.name} (صفحة ${pageNum})`,
           mimeType: 'image/jpeg',
           base64Data: dataUrl.split(',')[1] || '',
@@ -113,19 +119,24 @@ export async function prepareUploadedFiles(files: FileList | File[]): Promise<Pr
   const visionImages: PreparedDocumentResult['visionImages'] = [];
 
   for (const file of list) {
+    const documentId = `doc_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
     const lowerName = file.name.toLowerCase();
     if (lowerName.endsWith('.docx') || file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
       const text = await extractWordTextLocally(file);
       if (text) {
-        localExtractedTexts.push({ name: file.name, text, kind: 'word' });
+        localExtractedTexts.push({ documentId, documentName: file.name, name: file.name, text, kind: 'word' });
       }
     } else if (lowerName.endsWith('.pdf') || file.type === 'application/pdf') {
-      const pdfRes = await processPdfFile(file);
+      const pdfRes = await processPdfFile(file, documentId);
       for (const tp of pdfRes.textPages) {
-        localExtractedTexts.push({ name: tp.name, text: tp.text, kind: 'pdf_text' });
+        localExtractedTexts.push({ documentId, documentName: file.name, pageNumber: Number(tp.name.match(/صفحة\s+(\d+)/)?.[1] || 0) || undefined, name: tp.name, text: tp.text, kind: 'pdf_text' });
       }
       for (const ip of pdfRes.imagePages) {
         visionImages.push({
+          documentId: ip.documentId,
+          documentName: ip.documentName,
+          pageNumber: ip.pageNumber,
+          documentKind: 'pdf',
           name: ip.name,
           mimeType: ip.mimeType,
           base64Data: ip.base64Data,
@@ -135,6 +146,9 @@ export async function prepareUploadedFiles(files: FileList | File[]): Promise<Pr
     } else if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp)$/i.test(lowerName)) {
       const compressed = await compressImageFileToBase64(file);
       visionImages.push({
+        documentId,
+        documentName: file.name,
+        documentKind: 'image',
         name: file.name,
         mimeType: compressed.mimeType,
         base64Data: compressed.base64Data,
@@ -143,7 +157,7 @@ export async function prepareUploadedFiles(files: FileList | File[]): Promise<Pr
     } else if (lowerName.endsWith('.txt')) {
       const text = (await file.text()).trim();
       if (text) {
-        localExtractedTexts.push({ name: file.name, text, kind: 'word' });
+        localExtractedTexts.push({ documentId, documentName: file.name, name: file.name, text, kind: 'word' });
       }
     }
   }
