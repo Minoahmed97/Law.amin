@@ -97,14 +97,14 @@ async function processPdfFile(file: File, documentId: string, includeVisionData 
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         await page.render({ canvasContext: ctx, viewport, canvas }).promise;
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+        const dataUrl = includeVisionData ? canvas.toDataURL('image/jpeg', 0.88) : '';
         imagePages.push({
           documentId,
           documentName: file.name,
           pageNumber: pageNum,
           name: `${file.name} (صفحة ${pageNum})`,
           mimeType: 'image/jpeg',
-          base64Data: dataUrl.split(',')[1] || '',
+          base64Data: includeVisionData ? dataUrl.split(',')[1] || '' : '',
         });
       }
     }
