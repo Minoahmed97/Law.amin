@@ -8,7 +8,7 @@ import type {
 } from '../types';
 
 const DB_NAME = 'amin_lawyer_local_db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 const STORES = {
   CASES: 'cases',
@@ -16,6 +16,7 @@ const STORES = {
   SETTINGS: 'local_settings',
   TASKS: 'cached_tasks',
   CHATS: 'legal_chat_messages',
+  LOCAL_FILES: 'local_document_files',
 } as const;
 
 function openDb(): Promise<IDBDatabase> {
@@ -37,6 +38,9 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORES.CHATS)) {
         db.createObjectStore(STORES.CHATS, { keyPath: 'key' });
+      }
+      if (!db.objectStoreNames.contains(STORES.LOCAL_FILES)) {
+        db.createObjectStore(STORES.LOCAL_FILES, { keyPath: 'id' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -186,4 +190,69 @@ export async function getLocalChatMessages(key: string): Promise<ChatMessage[]> 
 
 export async function saveLocalChatMessages(key: string, messages: ChatMessage[]): Promise<void> {
   await putInStore(STORES.CHATS, { key, messages });
+}
+
+
+/**
+ * Original user files are stored on the user's device before extraction or upload.
+ * Blob is structured-cloned by IndexedDB; file contents never enter localStorage.
+ */
+export interface LocalDocumentFile {
+  id: string;
+  caseId: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  lastModified: number;
+  order: number;
+  createdAt: string;
+  blob: Blob;
+}
+
+export async function saveLocalDocumentFiles(
+  caseId: string,
+  files: FileList | File[],
+): Promise<LocalDocumentFile[]> {
+  const list = Array.from(files);
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORES.LOCAL_FILES, 'readwrite');
+    const store = tx.objectStore(STORES.LOCAL_FILES);
+    const saved: LocalDocumentFile[] = list.map((file, index) => ({
+      id: `local_${Date.now()}_${Math.random().toString(36).slice(2, 10)}_${index}`,
+      caseId,
+      name: file.name,
+      mimeType: file.type || 'application/octet-stream',
+      size: file.size,
+      lastModified: file.lastModified,
+      order: index,
+      createdAt: new Date().toISOString(),
+      blob: file.slice(0, file.size, file.type || 'application/octet-stream'),
+    }));
+    for (const item of saved) store.put(item);
+    tx.oncomplete = () => resolve(saved);
+    tx.onerror = () => reject(tx.error || new Error('تعذر حفظ الملفات محلياً'));
+    tx.onabort = () => reject(tx.error || new Error('تم إلغاء حفظ الملفات محلياً'));
+  });
+}
+
+export async function listLocalDocumentFiles(caseId: string): Promise<LocalDocumentFile[]> {
+  const items = await getAllFromStore<LocalDocumentFile>(STORES.LOCAL_FILES);
+  return items
+    .filter((item) => item.caseId === caseId)
+    .sort((a, b) => a.order - b.order || a.createdAt.localeCompare(b.createdAt));
+}
+
+export async function getLocalDocumentFile(id: string): Promise<LocalDocumentFile | null> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORES.LOCAL_FILES, 'readonly');
+    const req = tx.objectStore(STORES.LOCAL_FILES).get(id);
+    req.onsuccess = () => resolve((req.result as LocalDocumentFile | undefined) || null);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function deleteLocalDocumentFile(id: string): Promise<void> {
+  await deleteFromStore(STORES.LOCAL_FILES, id);
 }
