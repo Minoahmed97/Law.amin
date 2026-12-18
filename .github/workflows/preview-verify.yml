@@ -1,5 +1,9 @@
 name: Preview branch verification
 
+concurrency:
+  group: amin-preview-verification-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
     branches:
@@ -20,7 +24,15 @@ jobs:
       - name: TypeScript check
         run: npm run lint
       - name: Vite and Nitro build
-        run: npm run build
+        run: |
+          set -o pipefail
+          npm run build 2>&1 | tee /tmp/amin-build.log
+          grep -q 'Compiled workflows in' /tmp/amin-build.log
+          function_count=$(find .vercel/output/functions -mindepth 1 -maxdepth 1 -type d -name '*.func' | wc -l)
+          test "$function_count" -le 12
+          grep -R -q 'queue/v2beta' .vercel/output
+          echo "Vercel functions generated: $function_count"
+          echo "Workflow queue trigger: present"
       - name: Nitro API and SPA smoke test
         run: |
           npm run preview -- --host 127.0.0.1 --port 4173 > /tmp/amin-preview.log 2>&1 &
