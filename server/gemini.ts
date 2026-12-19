@@ -175,33 +175,40 @@ async function runWithKeyAndModelPool(params: {
       });
 
       try {
-        const stream = (await ai.interactions.create({
+        const rawInput = params.input as
+          | string
+          | Array<{ type?: string; text?: string; mime_type?: string; data?: string }>;
+        const contents = typeof rawInput === 'string'
+          ? [{ role: 'user' as const, parts: [{ text: rawInput }] }]
+          : [{
+              role: 'user' as const,
+              parts: rawInput.map((part) =>
+                part.type === 'image'
+                  ? { inlineData: { mimeType: part.mime_type || 'image/jpeg', data: part.data || '' } }
+                  : { text: part.text || '' }
+              ),
+            }];
+        const stream = await ai.models.generateContentStream({
           model,
-          input: params.input as never,
-          system_instruction: params.systemInstruction,
-          generation_config: { thinking_level: 'low' },
-          stream: true,
-          store: false,
-        } as never)) as unknown as AsyncIterable<{
-          event_type: string;
-          delta: { type: string; text?: string };
-        }>;
+          contents,
+          config: {
+            systemInstruction: params.systemInstruction,
+            thinkingConfig: { thinkingLevel: 'LOW' },
+          },
+        });
 
         console.info('[GEMINI_STREAM_OPEN]', {
           requestTag,
           elapsedMs: Date.now() - requestStartedAt,
         });
 
-        for await (const event of stream) {
+        for await (const chunk of stream) {
           if (params.abortSignal?.aborted) {
             throw new Error('تم إيقاف المهمة بواسطة المستخدم');
           }
-          if (
-            event.event_type === 'step.delta' &&
-            event.delta.type === 'text' &&
-            event.delta.text
-          ) {
-            accumulated += event.delta.text;
+          const text = chunk.text || '';
+          if (text) {
+            accumulated += text;
             if (!firstTextLogged) {
               firstTextLogged = true;
               console.info('[GEMINI_FIRST_TEXT]', {
@@ -447,19 +454,25 @@ async function testGeminiRequest(
 
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
   const diagnostic = (async () => {
-    const stream = await ai.interactions.create({
+    const contents = typeof input === 'string'
+      ? [{ role: 'user' as const, parts: [{ text: input }] }]
+      : [{
+          role: 'user' as const,
+          parts: input.map((part: any) =>
+            part.type === 'image'
+              ? { inlineData: { mimeType: part.mime_type || 'image/png', data: part.data || '' } }
+              : { text: part.text || '' }
+          ),
+        }];
+    const stream = await ai.models.generateContentStream({
       model,
-      input: input as never,
-      generation_config: { thinking_level: 'low' },
-      stream: true,
-      store: false,
+      contents,
+      config: { thinkingConfig: { thinkingLevel: 'LOW' } },
     });
 
     let receivedText = false;
-    for await (const event of stream) {
-      if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
-        receivedText = true;
-      }
+    for await (const chunk of stream) {
+      if (chunk.text) receivedText = true;
     }
     if (!receivedText) {
       throw new Error('فتح الاتصال مع Gemini، لكن لم تصل استجابة نصية');
