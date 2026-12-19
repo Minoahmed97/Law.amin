@@ -55,19 +55,36 @@ function uniqueOrdered(items: string[]): string[] {
 }
 
 export function getGeneralKeys(): string[] {
-  const combined = [
+  const currentNames = uniqueOrdered([
     ...parseKeyList(process.env.GEMINI_GENERAL_KEYS),
     ...collectNumberedKeys('GEMINI_GENERAL_KEY_'),
-  ];
-  return uniqueOrdered(combined);
+  ]);
+  if (currentNames.length) return currentNames;
+
+  // Backward-compatible aliases used by the former backend key pool.
+  return uniqueOrdered([
+    ...parseKeyList(process.env.GEMINI_API_KEYS),
+    ...parseKeyList(process.env.GEMINI_API_KEY),
+    ...collectNumberedKeys('GEMINI_API_KEY_'),
+    ...collectNumberedKeys('GEMINI_KEY_'),
+    ...parseKeyList(process.env.GOOGLE_GENAI_API_KEY),
+    ...parseKeyList(process.env.GOOGLE_API_KEY),
+  ]);
 }
 
 export function getVisionKeys(): string[] {
-  const combined = [
+  const currentNames = uniqueOrdered([
     ...parseKeyList(process.env.GEMINI_VISION_KEYS),
     ...collectNumberedKeys('GEMINI_VISION_KEY_'),
-  ];
-  return uniqueOrdered(combined);
+  ]);
+  if (currentNames.length) return currentNames;
+
+  // Keep the old OCR-only environment names isolated from the general pool.
+  return uniqueOrdered([
+    ...parseKeyList(process.env.GEMINI_OCR_API_KEYS),
+    ...parseKeyList(process.env.GEMINI_OCR_API_KEY),
+    ...collectNumberedKeys('GEMINI_OCR_API_KEY_'),
+  ]);
 }
 
 export function getGeneralModels(): string[] {
@@ -81,10 +98,12 @@ export function getVisionModels(): string[] {
 }
 
 export function getExecutionConfig() {
-  const rawMaxMs = Number(process.env.VERCEL_MAX_EXECUTION_MS || 25000);
+  // Match the former backend's long-running rotation window. Each call is
+  // still bounded individually; Vercel Workflow persists the task between steps.
+  const rawMaxMs = Number(process.env.VERCEL_MAX_EXECUTION_MS || 270000);
   const maxExecutionMs = Number.isFinite(rawMaxMs)
-    ? Math.max(8000, Math.min(55000, rawMaxMs))
-    : 25000;
+    ? Math.max(15000, Math.min(285000, rawMaxMs))
+    : 270000;
 
   const rawCont = Number(process.env.MAX_AUTO_CONTINUATIONS || 6);
   const maxAutoContinuations = Number.isFinite(rawCont)
