@@ -175,15 +175,24 @@ async function runWithKeyAndModelPool(params: {
       });
 
       try {
-        const stream = await ai.interactions.create({
+        const rawInput = params.input as
+          | string
+          | Array<{ type?: string; text?: string; mime_type?: string; data?: string }>;
+        const contents = typeof rawInput === 'string'
+          ? [{ role: 'user' as const, parts: [{ text: rawInput }] }]
+          : [{
+              role: 'user' as const,
+              parts: rawInput.map((part) =>
+                part.type === 'image'
+                  ? { inlineData: { mimeType: part.mime_type || 'image/jpeg', data: part.data || '' } }
+                  : { text: part.text || '' }
+              ),
+            }];
+        const stream = await ai.models.generateContentStream({
           model,
-          input: params.input as never,
-          system_instruction: params.systemInstruction,
-          generation_config: { thinking_level: 'low' },
-          stream: true,
-          store: false,
-          abortSignal: params.abortSignal,
-        } as never);
+          contents,
+          config: { systemInstruction: params.systemInstruction },
+        });
 
         console.info('[GEMINI_STREAM_OPEN]', {
           requestTag,
