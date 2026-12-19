@@ -7,6 +7,7 @@ import {
   EGYPTIAN_LAWYER_SYSTEM_PROMPT,
   cleanCompletionMarker,
   runGeneralTextStep,
+  runGeneralJsonStep,
   runVisionOcrStep,
 } from './gemini.ts';
 import { sendPushToAll } from './push.ts';
@@ -299,19 +300,29 @@ function buildChatActionPrompt(payload: Record<string, unknown>): {
   if (actionMode === 'edit') {
     return {
       mode: 'edit',
-      prompt: `${strategyContext}لديك النص القانوني الحالي (${contextType === 'refutation' ? 'نتيجة التفنيد' : 'الصياغة القانونية'}):
+      prompt: \`أنت محرر مستندات قانونية مصرية. المطلوب تنفيذ تعديل موضعي على المستند الحالي دون إعادة كتابة المستند بالكامل.
+
+[طلب المحامي]
+\${userMessage}
+
+[المستند الحالي]
 """
-${currentResult}
+\${currentResult}
 """
 
-طلب التعديل من المحامي:
-"${userMessage}"
-
-المطلوب: نفّذ التعديل المطلوب بدقة متناهية على النص الحالي (تعديل صياغة أو سطر أو فقرة أو عبارة)، وأخرج النص الكامل بعد تطبيق التعديل مباشرةً داخل العلامات التالية دون أي تعليق خارجي قبلها:
-[النص_المعدل]
-... كامل النص بعد تطبيق التعديل ...
-[ملخص_التعديل]
-... جملة قصيرة توضح التعديل الذي تم ...`,
+تعليمات إلزامية:
+1. حدد النص الموجود فعلياً الذي يجب تغييره.
+2. أعد النص القديم حرفياً كما يظهر في المستند، وأعد النص البديل المطلوب فقط.
+3. لا تعِد كتابة المستند كله، ولا تعدّل أي فقرة أخرى.
+4. لا تختلق وقائع أو أسماء أو مواد قانونية.
+5. إذا كان موضع التعديل غير واضح أو يتكرر، أعد الحالة unclear.
+6. إذا كانت هناك إضافة، اجعل oldText نصاً موجوداً وفريداً يسبق موضع الإضافة مباشرة، واجعل newText يحتوي النص الأصلي ثم الإضافة.
+7. إذا تطلب الطلب تعديلات متعددة أو إعادة صياغة شاملة لا يمكن تمثيلها باستبدال موضعي واحد، أعد unclear.
+8. أخرج JSON صالحاً فقط وفق الشكل:
+{"status":"ok","oldText":"النص الأصلي المطابق حرفياً","newText":"النص البديل"}
+أو عند عدم وضوح الموضع:
+{"status":"unclear","oldText":"","newText":""}
+ممنوع أي شرح خارج JSON.\`,
     };
   }
 
@@ -723,13 +734,72 @@ export async function executeTaskNextStep(
 
     if (task.type === 'chat_action') {
       const built = buildChatActionPrompt(task.payload);
+
+      if (built.mode === 'edit') {
+        const res = await runGeneralJsonStep({
+          prompt: built.prompt,
+          keyOffset: task.continuationCount,
+          abortSignal: controller.signal,
+        });
+        assertTaskNotCancelled(taskId);
+
+        let editData: any;
+        try {
+          const cleanJson = res.text
+            .replace(/^```(?:json)?\s*/i, '')
+            .replace(/\\s*```$/, '')
+            .trim();
+          editData = JSON.parse(cleanJson);
+        } catch {
+          throw new Error('تعذر قراءة التعديل المطلوب. لم يتم تغيير المستند.');
+        }
+
+        const currentResult = String(task.payload.currentResult || '');
+        if (
+          !editData ||
+          editData.status !== 'ok' ||
+          typeof editData.oldText !== 'string' ||
+          typeof editData.newText !== 'string' ||
+          !editData.oldText.length
+        ) {
+          throw new Error('لم أتمكن من تحديد موضع التعديل بدقة. حدد الجملة أو الفقرة المطلوب تغييرها.');
+        }
+
+        const firstIndex = currentResult.indexOf(editData.oldText);
+        if (firstIndex < 0) {
+          throw new Error('تعذر العثور على النص الأصلي المطابق داخل النتيجة؛ لم يتم إجراء أي تغيير.');
+        }
+        const secondIndex = currentResult.indexOf(editData.oldText, firstIndex + editData.oldText.length);
+        if (secondIndex >= 0) {
+          throw new Error('النص المطلوب تعديله متكرر داخل المستند. حدد الفقرة المقصودة بدقة؛ لم يتم إجراء أي تغيير.');
+        }
+
+        const updatedText =
+          currentResult.slice(0, firstIndex) +
+          editData.newText +
+          currentResult.slice(firstIndex + editData.oldText.length);
+        if (!updatedText.trim()) throw new Error('لا يمكن استبدال المستند بنتيجة فارغة.');
+
+        task.result = {
+          actionMode: 'edit',
+          updatedText,
+          reply: updatedText === currentResult
+            ? 'النص المطلوب موجود بالفعل ولا يحتاج إلى تعديل.'
+            : 'تم تنفيذ التعديل الموضعي المطلوب مع الحفاظ على بقية المستند حرفياً.',
+        };
+        task.status = 'completed';
+        saveProgress(task);
+        return task;
+      }
+
       const res = await runGeneralTextStep({
         prompt: built.prompt,
         previousPartial: task.partialText,
         requireMarker: true,
         keyOffset: task.continuationCount,
         abortSignal: controller.signal,
-      });      assertTaskNotCancelled(taskId);
+      });
+      assertTaskNotCancelled(taskId);
 
       task.partialText = smartMergeContinuation(task.partialText, res.text);
       if (!res.completed) {
@@ -751,19 +821,7 @@ export async function executeTaskNextStep(
       }
 
       const cleaned = cleanCompletionMarker(task.partialText);
-      if (built.mode === 'edit') {
-        const editedMatch = cleaned.match(
-          /\[النص_المعدل\]([\s\S]*?)(?=\[ملخص_التعديل\]|$)/
-        );
-        const summaryMatch = cleaned.match(/\[ملخص_التعديل\]([\s\S]*?)$/);
-        const updatedText = editedMatch ? editedMatch[1].trim() : cleaned;
-        const reply = summaryMatch
-          ? summaryMatch[1].trim()
-          : 'تم تطبيق التعديل المطلوب مباشرةً على النتيجة.';
-        task.result = { actionMode: 'edit', updatedText, reply };
-      } else {
-        task.result = { actionMode: built.mode, reply: cleaned };
-      }
+      task.result = { actionMode: built.mode, reply: cleaned };
       task.status = 'completed';
       saveProgress(task);
       return task;
