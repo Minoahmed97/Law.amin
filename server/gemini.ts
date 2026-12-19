@@ -193,7 +193,7 @@ async function runWithKeyAndModelPool(params: {
           contents,
           config: {
             systemInstruction: params.systemInstruction,
-            thinkingConfig: { thinkingLevel: 'LOW' },
+            thinkingConfig: { thinkingLevel: 'low' },
           },
         });
 
@@ -467,7 +467,7 @@ async function testGeminiRequest(
     const stream = await ai.models.generateContentStream({
       model,
       contents,
-      config: { thinkingConfig: { thinkingLevel: 'LOW' } },
+      config: { thinkingConfig: { thinkingLevel: 'low' } },
     });
 
     let receivedText = false;
