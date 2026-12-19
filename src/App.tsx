@@ -58,9 +58,14 @@ function createEmptyCase(name = 'قضية متداولة جديدة'): LegalCase
     requests: '',
     uploadedFiles: [],
     refutationAnalysis: '',
+    qualificationRecommendation: '',
+    qualificationReport: '',
     refutationWorkType: '',
     refutationDraftingPrompt: '',
     draftText: '',
+    draftReviewRecommendation: '',
+    draftReviewReport: '',
+    draftReviewedText: '',
     draftWorkType: '',
     summaryReport: '',
     history: [],
@@ -195,6 +200,7 @@ export default function App() {
 
     const draftingTask =
       task.type === 'drafting' ||
+      task.type === 'draft_review' ||
       (task.type === 'ocr_batch' && task.payload?.target === 'drafting');
     setActiveTab(draftingTask ? 'drafting' : task.type === 'case_summary' ? 'cases' : 'refutation');
 
