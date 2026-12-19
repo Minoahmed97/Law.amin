@@ -60,6 +60,7 @@ async function createGeminiStream(
   input: unknown,
   systemInstruction?: string,
   maxOutputTokens?: number,
+  configOverrides: Record<string, unknown> = {},
 ) {
   return ai.models.generateContentStream({
     model,
@@ -67,6 +68,7 @@ async function createGeminiStream(
     config: {
       ...(systemInstruction ? { systemInstruction } : {}),
       ...(maxOutputTokens ? { maxOutputTokens } : {}),
+      ...configOverrides,
     },
   });
 }
@@ -330,38 +332,22 @@ async function runWithKeyAndModelPool(params: {
           });
 
           try {
-            if (params.pool === 'vision') {
-              // Match the previous OCR pipeline: one generateContent request per image/page.
-              const response = await ai.models.generateContent({
-                model,
-                contents: normalizeGeminiContents(params.input),
-                config: {
-                  systemInstruction: params.systemInstruction,
-                  temperature: 0.2,
-                  maxOutputTokens: 32768,
-                },
-              });
-              accumulated = String(response.text || '').trim();
-            } else if (params.structuredJson) {
-              const response = await ai.models.generateContent({
-                model,
-                contents: normalizeGeminiContents(params.input),
-                config: {
-                  systemInstruction: params.systemInstruction,
-                  temperature: 0.1,
-                  maxOutputTokens: 8192,
-                  responseMimeType: 'application/json',
-                },
-              });
-              accumulated = String(response.text || '').trim();
-            } else {
-              const stream = await createGeminiStream(ai, model, params.input, params.systemInstruction, 4096);
-              for await (const chunk of stream) {
-                if (shouldStop()) throw new Error('تم إيقاف المهمة بواسطة المستخدم');
-                const chunkText = typeof chunk?.text === 'string' ? chunk.text : '';
-                if (chunkText) accumulated += chunkText;
-                if (Date.now() >= deadlineAt) break;
-              }
+            const stream = await createGeminiStream(
+              ai,
+              model,
+              params.input,
+              params.systemInstruction,
+              params.pool === 'vision' ? 32768 : params.structuredJson ? 8192 : 4096,
+              {
+                ...(params.pool === 'vision' ? { temperature: 0.2 } : {}),
+                ...(params.structuredJson ? { temperature: 0.1, responseMimeType: 'application/json' } : {}),
+              },
+            );
+            for await (const chunk of stream) {
+              if (shouldStop()) throw new Error('تم إيقاف المهمة بواسطة المستخدم');
+              const chunkText = typeof chunk?.text === 'string' ? chunk.text : '';
+              if (chunkText) accumulated += chunkText;
+              if (Date.now() >= deadlineAt) break;
             }
 
             if (shouldStop()) throw new Error('تم إيقاف المهمة بواسطة المستخدم');
@@ -663,24 +649,21 @@ async function testGeminiRequest(
   onStage('request_started');
   try {
     let receivedText = '';
-    if (pool === 'vision') {
-      const response = await ai.models.generateContent({
-        model,
-        contents: normalizeGeminiContents(input),
-        config: { maxOutputTokens: 8, temperature: 0 },
-      });
-      onStage('response_received');
-      receivedText = String(response.text || '');
-    } else {
-      const stream = await createGeminiStream(ai, model, input, undefined, 8);
-      onStage('response_received');
-      for await (const chunk of stream) {
-        const chunkText = typeof chunk?.text === 'string' ? chunk.text : '';
-        if (chunkText) {
-          receivedText += chunkText;
-          onStage('text_received');
-          break;
-        }
+    const stream = await createGeminiStream(
+      ai,
+      model,
+      input,
+      undefined,
+      8,
+      pool === 'vision' ? { temperature: 0 } : {},
+    );
+    onStage('response_received');
+    for await (const chunk of stream) {
+      const chunkText = typeof chunk?.text === 'string' ? chunk.text : '';
+      if (chunkText) {
+        receivedText += chunkText;
+        onStage('text_received');
+        break;
       }
     }
     if (!receivedText.trim()) {
