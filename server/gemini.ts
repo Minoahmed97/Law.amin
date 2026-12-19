@@ -24,7 +24,7 @@ export interface StreamExecutionResult {
   keyIndexUsed: number;
 }
 
-function createClient(apiKey: string, timeoutMs = 18000) {
+function createClient(apiKey: string, timeoutMs = 30000) {
   return new GoogleGenAI({
     apiKey,
     // Bound every upstream request so a stalled Google response cannot consume
@@ -121,27 +121,141 @@ export function looksIncomplete(text: string, requireMarker: boolean): boolean {
   return !/[.؟!»)\]\n]$/.test(trimmed) && trimmed.length > 400;
 }
 
-const rotationKeyCooldown = { general: new Map<string, number>(), vision: new Map<string, number>() };
-const rotationPairCooldown = { general: new Map<string, number>(), vision: new Map<string, number>() };
-const rotationInvalidKeys = { general: new Set<string>(), vision: new Set<string>() };
+const rotationKeyCooldown = {
+  general: new Map<string, number>(),
+  vision: new Map<string, number>(),
+};
+const rotationPairCooldown = {
+  general: new Map<string, number>(),
+  vision: new Map<string, number>(),
+};
+const rotationModelCooldown = {
+  general: new Map<string, number>(),
+  vision: new Map<string, number>(),
+};
+const rotationInvalidKeys = {
+  general: new Set<string>(),
+  vision: new Set<string>(),
+};
 const rotationNextIndex = { general: 0, vision: 0 };
+const rotationInFlightPairs = {
+  general: new Set<string>(),
+  vision: new Set<string>(),
+};
+
+const KEY_QUOTA_COOLDOWN_MS = 60_000;
+const MODEL_BUSY_COOLDOWN_MS = 30_000;
+const CONNECTION_COOLDOWN_MS = 12_000;
+const MODEL_PAIR_COOLDOWN_MS = 15_000;
 
 function isRotationCooling(map: Map<string, number>, id: string): boolean {
   const until = map.get(id) || 0;
-  if (until <= Date.now()) { if (until) map.delete(id); return false; }
+  if (until <= Date.now()) {
+    if (until) map.delete(id);
+    return false;
+  }
   return true;
 }
 
-function getRotationErrorKind(err: unknown): 'quota' | 'invalid' | 'temporary' | 'other' {
-  const e = err as any;
-  const status = Number(e?.status ?? e?.statusCode ?? e?.response?.status ?? e?.error?.status ?? 0);
-  const message = String(e?.message ?? e?.error?.message ?? err ?? '').toLowerCase();
-  const code = String(e?.code ?? e?.error?.code ?? '').toLowerCase();
-  if (status === 401 || /api key not valid|invalid api key|api_key_invalid|key.{0,20}(invalid|revoked|deleted)/.test(message)) return 'invalid';
-  if (code.includes('resource_exhausted') || message.includes('resource_exhausted') || /quota.{0,100}(exceed|exhaust)|(?:exceed|exhaust).{0,100}quota|current quota|daily quota/.test(message)) return 'quota';
-  if ([408, 429, 503, 504].includes(status) || /timeout|timed out|aborted|high demand|service unavailable|temporarily unavailable|network|fetch failed|connection|socket|econn|overloaded/.test(message)) return 'temporary';
+function rotationErrorDetails(error: unknown): { status: number; message: string } {
+  const value = error as any;
+  const messages: string[] = [];
+  const seen = new Set<any>();
+
+  const visit = (candidate: any, depth = 0): void => {
+    if (candidate == null || depth > 5) return;
+    if (typeof candidate === 'string') {
+      messages.push(candidate);
+      const first = candidate.indexOf('{');
+      const last = candidate.lastIndexOf('}');
+      if (first >= 0 && last > first) {
+        try { visit(JSON.parse(candidate.slice(first, last + 1)), depth + 1); } catch {}
+      }
+      return;
+    }
+    if (typeof candidate !== 'object' || seen.has(candidate)) return;
+    seen.add(candidate);
+    if (Array.isArray(candidate)) {
+      for (const item of candidate) visit(item, depth + 1);
+      return;
+    }
+    for (const key of ['message', 'status', 'code', 'error', 'details', 'data']) {
+      if (candidate[key] !== undefined) visit(candidate[key], depth + 1);
+    }
+  };
+
+  visit(error);
+  const status = Number(
+    value?.status ??
+    value?.statusCode ??
+    value?.response?.status ??
+    value?.response?.statusCode ??
+    value?.error?.status ??
+    0
+  );
+  return {
+    status: Number.isFinite(status) ? status : 0,
+    message: messages.join(' ').toLowerCase().replace(/https?:\/\/[^\s"'<>]+/g, ' '),
+  };
+}
+
+function getRotationErrorKind(error: unknown): 'quota' | 'invalid' | 'temporary' | 'other' {
+  const { status, message } = rotationErrorDetails(error);
+  const explicitWholeProjectQuota =
+    /spend[- ]based.{0,80}(limit|cap)|billing.{0,80}(limit|cap|exhaust)|prepaid.{0,80}(balance|credit).{0,80}(exhaust|deplet)|account.{0,80}spend.{0,40}(limit|cap)/.test(message) ||
+    /\b(?:project[- ]wide|whole project|entire project)\b.{0,100}\b(?:quota|limit)\b.{0,100}\b(?:exceed|exhaust|reach|cap)\b/.test(message) ||
+    /\b(?:quota|limit)\b.{0,100}\b(?:for|of)\s+(?:the\s+)?(?:whole|entire)\s+project\b.{0,100}\b(?:exceed|exhaust|reach)\b/.test(message);
+
+  if (explicitWholeProjectQuota) return 'quota';
+  if (
+    status === 401 ||
+    /api key not valid|invalid api key|api_key_invalid|key.{0,20}(invalid|revoked|deleted)|credential.{0,20}invalid/.test(message)
+  ) return 'invalid';
+
+  // 429 / RESOURCE_EXHAUSTED can be model- or rate-scoped. Keep rotating
+  // instead of blacklisting the whole key unless Google confirms a project cap.
+  if (
+    [408, 403, 429, 500, 502, 503, 504].includes(status) ||
+    /resource[_\s-]*exhausted|quota.{0,100}(exceed|exhaust)|exceeded.{0,100}current quota|timeout|timed out|aborted|high demand|service unavailable|temporarily unavailable|network|fetch failed|connection|socket|econn|overloaded/.test(message)
+  ) return 'temporary';
+
   return 'other';
 }
+
+function markRotationFailure(
+  pool: 'general' | 'vision',
+  key: string,
+  model: string,
+  error: unknown,
+  kind: 'quota' | 'invalid' | 'temporary' | 'other',
+): void {
+  const { status, message } = rotationErrorDetails(error);
+  const pair = key + ':' + model;
+  if (kind === 'invalid') {
+    rotationInvalidKeys[pool].add(key);
+    rotationKeyCooldown[pool].set(key, Number.MAX_SAFE_INTEGER);
+  } else if (kind === 'quota') {
+    rotationKeyCooldown[pool].set(key, Date.now() + KEY_QUOTA_COOLDOWN_MS);
+  } else if (kind === 'temporary') {
+    if (status === 503 || /high demand|service unavailable|temporarily unavailable/.test(message)) {
+      rotationModelCooldown[pool].set(model, Date.now() + MODEL_BUSY_COOLDOWN_MS);
+      rotationPairCooldown[pool].set(pair, Date.now() + MODEL_BUSY_COOLDOWN_MS);
+    } else {
+      const cooldown = status === 504 || /timeout|timed out|network|connection|socket|econn|fetch failed/.test(message)
+        ? CONNECTION_COOLDOWN_MS
+        : MODEL_PAIR_COOLDOWN_MS;
+      rotationPairCooldown[pool].set(pair, Date.now() + cooldown);
+    }
+  }
+}
+
+function reserveRotationStart(pool: 'general' | 'vision', count: number): number {
+  if (count <= 0) return 0;
+  const start = rotationNextIndex[pool] % count;
+  rotationNextIndex[pool] = (start + 1) % count;
+  return start;
+}
+
 async function runWithKeyAndModelPool(params: {
   pool: 'general' | 'vision';
   input: unknown;
@@ -155,193 +269,211 @@ async function runWithKeyAndModelPool(params: {
   const { maxExecutionMs } = getExecutionConfig();
 
   if (keys.length === 0) {
-    const varName =
-      params.pool === 'vision' ? 'GEMINI_VISION_KEYS' : 'GEMINI_GENERAL_KEYS';
+    const varName = params.pool === 'vision' ? 'GEMINI_VISION_KEYS' : 'GEMINI_GENERAL_KEYS';
     throw new Error(
-      `لم يتم ضبط مفاتيح ${params.pool === 'vision' ? 'الصور (OCR)' : 'الذكاء الاصطناعي العامة'} في متغيرات البيئة (${varName}).`
+      'لم يتم ضبط مفاتيح ' +
+      (params.pool === 'vision' ? 'الصور (OCR)' : 'الذكاء الاصطناعي العامة') +
+      ' في متغيرات البيئة (' + varName + ').'
     );
   }
 
   const startedAt = Date.now();
-  // Reserve 4 seconds margin so Vercel function responds cleanly before hard timeout
-  const budgetMs = Math.max(5000, maxExecutionMs - 4000);
-  const startOffset = Number.isInteger(params.startKeyIndex) ? (Number(params.startKeyIndex) % keys.length) : (rotationNextIndex[params.pool] % keys.length);
-  rotationNextIndex[params.pool] = (startOffset + 1) % keys.length;
+  const poolLimitMs = params.pool === 'vision' ? 240_000 : 270_000;
+  const budgetMs = Math.max(5_000, Math.min(poolLimitMs, maxExecutionMs - 15_000));
+  const deadlineAt = startedAt + budgetMs;
+  const requestedStart = Number.isInteger(params.startKeyIndex)
+    ? (Number(params.startKeyIndex) % keys.length)
+    : reserveRotationStart(params.pool, keys.length);
+  let lastError: any = null;
+  let attemptedPairs = 0;
+  let lastModel = models[0] || '';
 
-  let lastError: unknown = null;
+  const shouldStop = () => Boolean(params.abortSignal?.aborted);
 
-  for (let kOffset = 0; kOffset < keys.length; kOffset++) {
-    const keyIndex = (startOffset + kOffset) % keys.length;
+  for (let keyOffset = 0; keyOffset < keys.length; keyOffset += 1) {
+    if (shouldStop()) throw new Error('تم إيقاف المهمة بواسطة المستخدم');
+    const keyIndex = (requestedStart + keyOffset) % keys.length;
     const apiKey = keys[keyIndex];
-    if (rotationInvalidKeys[params.pool].has(apiKey) || isRotationCooling(rotationKeyCooldown[params.pool], apiKey)) {
-      console.info('[GEMINI_KEY_COOLDOWN_SKIP]', { pool: params.pool, keyNumber: keyIndex + 1 });
-      continue;
-    }
-    const ai = createClient(apiKey);
 
-    let quotaExhaustedForKey = false;
+    if (
+      rotationInvalidKeys[params.pool].has(apiKey) ||
+      isRotationCooling(rotationKeyCooldown[params.pool], apiKey)
+    ) continue;
 
     for (const model of models) {
-      if (Date.now() - startedAt >= budgetMs) {
-        return {
-          text: '',
-          completed: false,
-          reason: 'time_budget',
-          modelUsed: model,
-          keyIndexUsed: keyIndex,
-        };
-      }
+      if (shouldStop()) throw new Error('تم إيقاف المهمة بواسطة المستخدم');
+      const remainingMs = deadlineAt - Date.now();
+      if (remainingMs < 5_000) break;
+      lastModel = model;
 
-      let accumulated = '';
-      let timedOut = false;
-      let firstTextLogged = false;
-      const requestStartedAt = Date.now();
-      const requestTag = `${params.pool}:${keyIndex + 1}:${model}`;
-      if (isRotationCooling(rotationPairCooldown[params.pool], `${apiKey}:${model}`)) continue;
+      const pair = apiKey + ':' + model;
+      if (
+        isRotationCooling(rotationModelCooldown[params.pool], model) ||
+        isRotationCooling(rotationPairCooldown[params.pool], pair) ||
+        rotationInFlightPairs[params.pool].has(pair)
+      ) continue;
 
-      console.info('[GEMINI_REQUEST_START]', {
-        requestTag,
-        pool: params.pool,
-        keyNumber: keyIndex + 1,
-        model,
-        inputKind: params.pool === 'vision' ? 'image+text' : 'text',
-        inputBytes: params.pool === 'vision'
-          ? String((params.input as Array<{ data?: string }>)[0]?.data || '').length
-          : String(params.input || '').length,
-        at: new Date().toISOString(),
-      });
+      attemptedPairs += 1;
+      rotationInFlightPairs[params.pool].add(pair);
+      let pairPartial = '';
 
       try {
-        const stream = await createGeminiStream(ai, model, params.input, params.systemInstruction);
+        for (let attempt = 1; attempt <= 2; attempt += 1) {
+          if (shouldStop()) throw new Error('تم إيقاف المهمة بواسطة المستخدم');
+          const attemptRemainingMs = deadlineAt - Date.now();
+          if (attemptRemainingMs < 5_000) break;
+          const timeoutMs = Math.max(1_000, Math.min(30_000, attemptRemainingMs - 1_000));
+          const ai = createClient(apiKey, timeoutMs);
+          const requestStartedAt = Date.now();
+          let accumulated = '';
 
-        console.info('[GEMINI_STREAM_OPEN]', {
-          requestTag,
-          elapsedMs: Date.now() - requestStartedAt,
-        });
+          console.info('[GEMINI_REQUEST_START]', {
+            pool: params.pool,
+            keyNumber: keyIndex + 1,
+            model,
+            attempt,
+            inputKind: params.pool === 'vision' ? 'image+text' : 'text',
+            at: new Date().toISOString(),
+          });
 
-        for await (const chunk of stream) {
-          if (params.abortSignal?.aborted) {
-            throw new Error('تم إيقاف المهمة بواسطة المستخدم');
-          }
-          const chunkText = typeof chunk?.text === 'string' ? chunk.text : '';
-          if (chunkText) {
-            accumulated += chunkText;
-            if (!firstTextLogged) {
-              firstTextLogged = true;
-              console.info('[GEMINI_FIRST_TEXT]', {
-                requestTag,
-                elapsedMs: Date.now() - requestStartedAt,
+          try {
+            if (params.pool === 'vision') {
+              // Match the previous OCR pipeline: one generateContent request per image/page.
+              const response = await ai.models.generateContent({
+                model,
+                contents: normalizeGeminiContents(params.input),
+                config: {
+                  systemInstruction: params.systemInstruction,
+                  temperature: 0.2,
+                  maxOutputTokens: 32768,
+                },
               });
+              accumulated = String(response.text || '').trim();
+            } else {
+              const stream = await createGeminiStream(ai, model, params.input, params.systemInstruction);
+              for await (const chunk of stream) {
+                if (shouldStop()) throw new Error('تم إيقاف المهمة بواسطة المستخدم');
+                const chunkText = typeof chunk?.text === 'string' ? chunk.text : '';
+                if (chunkText) accumulated += chunkText;
+                if (Date.now() >= deadlineAt) break;
+              }
             }
-          }
-          if (Date.now() - startedAt >= budgetMs) {
-            timedOut = true;
+
+            if (shouldStop()) throw new Error('تم إيقاف المهمة بواسطة المستخدم');
+            if (!accumulated.trim()) {
+              throw Object.assign(
+                new Error('لم يُرجع نموذج Gemini نصاً صالحاً.'),
+                { status: 503, statusCode: 503 }
+              );
+            }
+
+            pairPartial = accumulated;
+            const incomplete = looksIncomplete(accumulated, params.requireMarker);
+            console.info('[GEMINI_REQUEST_COMPLETE]', {
+              pool: params.pool,
+              keyNumber: keyIndex + 1,
+              model,
+              elapsedMs: Date.now() - requestStartedAt,
+              outputChars: accumulated.length,
+              completed: !incomplete,
+            });
+
+            return {
+              text: accumulated,
+              completed: !incomplete,
+              reason: incomplete ? (Date.now() >= deadlineAt ? 'time_budget' : 'truncated') : 'done',
+              modelUsed: model,
+              keyIndexUsed: keyIndex,
+            };
+          } catch (error: any) {
+            if (shouldStop()) throw error;
+            lastError = error;
+            const kind = getRotationErrorKind(error);
+            const details = rotationErrorDetails(error);
+
+            console.error('[GEMINI_REQUEST_ERROR]', {
+              pool: params.pool,
+              keyNumber: keyIndex + 1,
+              model,
+              attempt,
+              status: details.status || null,
+              kind,
+              elapsedMs: Date.now() - requestStartedAt,
+              outputChars: accumulated.length,
+              message: details.message.slice(0, 240)
+                .replace(/AIza[\w-]{20,}/g, '[REDACTED]')
+                .replace(/\bAQ[\w-]{20,}\b/g, '[REDACTED]'),
+            });
+
+            // Never discard useful output emitted before a stream interruption.
+            if (params.pool === 'general' && accumulated.trim().length > 0) {
+              return {
+                text: accumulated,
+                completed: false,
+                reason: 'truncated',
+                modelUsed: model,
+                keyIndexUsed: keyIndex,
+              };
+            }
+
+            const transientRetryAllowed =
+              kind === 'temporary' &&
+              details.status !== 429 &&
+              details.status !== 503 &&
+              attempt === 1 &&
+              deadlineAt - Date.now() > 5_000;
+
+            if (transientRetryAllowed) {
+              await new Promise((resolve) => setTimeout(resolve, 350));
+              continue;
+            }
+
+            markRotationFailure(params.pool, apiKey, model, error, kind);
             break;
           }
         }
-
-        if (timedOut) {
-          console.warn('[GEMINI_BUDGET_EXHAUSTED]', {
-            requestTag,
-            elapsedMs: Date.now() - requestStartedAt,
-            outputChars: accumulated.length,
-          });
-          return {
-            text: accumulated,
-            completed: false,
-            reason: 'time_budget',
-            modelUsed: model,
-            keyIndexUsed: keyIndex,
-          };
-        }
-
-        const incomplete = looksIncomplete(accumulated, params.requireMarker);
-        console.info('[GEMINI_REQUEST_COMPLETE]', {
-          requestTag,
-          elapsedMs: Date.now() - requestStartedAt,
-          outputChars: accumulated.length,
-          completed: !incomplete,
-        });
-        return {
-          text: accumulated,
-          completed: !incomplete,
-          reason: incomplete ? 'truncated' : 'done',
-          modelUsed: model,
-          keyIndexUsed: keyIndex,
-        };
-      } catch (err) {
-        if (params.abortSignal?.aborted) throw err;
-        lastError = err;
-        const errorValue = err as { status?: number; code?: string; message?: string };
-        console.error('[GEMINI_REQUEST_ERROR]', {
-          requestTag,
-          elapsedMs: Date.now() - requestStartedAt,
-          status: errorValue?.status || null,
-          code: errorValue?.code || null,
-          message: String(errorValue?.message || err || 'Unknown Gemini error')
-            .replace(/AIza[\w-]{20,}/g, '[REDACTED]')
-            .replace(/\bAQ[\w-]{20,}\b/g, '[REDACTED]')
-            .slice(0, 300),
-          outputChars: accumulated.length,
-        });
-        // If partial text was streamed before mid-stream interruption, preserve it for continuation.
-        if (accumulated.trim().length > 80) {
-          return {
-            text: accumulated,
-            completed: false,
-            reason: 'truncated',
-            modelUsed: model,
-            keyIndexUsed: keyIndex,
-          };
-        }
-        const failureKind = getRotationErrorKind(err);
-        if (failureKind === 'quota') {
-          quotaExhaustedForKey = true;
-          rotationKeyCooldown[params.pool].set(apiKey, Date.now() + 60_000);
-          console.warn('[GEMINI_KEY_QUOTA_EXHAUSTED]', { pool: params.pool, keyNumber: keyIndex + 1, model });
-          break;
-        }
-        if (failureKind === 'invalid') {
-          rotationInvalidKeys[params.pool].add(apiKey);
-          rotationKeyCooldown[params.pool].set(apiKey, Number.MAX_SAFE_INTEGER);
-          console.warn('[GEMINI_KEY_INVALID]', { pool: params.pool, keyNumber: keyIndex + 1, model });
-          break;
-        }
-        if (failureKind === 'temporary') {
-          const status = Number(errorValue?.status || (err as any)?.statusCode || 0);
-          const message = String(errorValue?.message || err || '').toLowerCase();
-          const cooldownMs = status === 503 || /high demand|service unavailable/.test(message) ? 30_000
-            : status === 504 || /timeout|timed out|network|connection|socket|econn|fetch failed/.test(message) ? 12_000
-            : 15_000;
-          rotationPairCooldown[params.pool].set(`${apiKey}:${model}`, Date.now() + cooldownMs);
-        }
-        console.warn('[GEMINI_ROTATION_NEXT_ATTEMPT]', {
-          pool: params.pool,
-          keyNumber: keyIndex + 1,
-          failedModel: model,
-          failureKind,
-          nextAction: 'try_next_model_or_key',
-        });
-        continue;
+      } finally {
+        rotationInFlightPairs[params.pool].delete(pair);
       }
+
+      if (
+        rotationInvalidKeys[params.pool].has(apiKey) ||
+        isRotationCooling(rotationKeyCooldown[params.pool], apiKey)
+      ) break;
+
+      if (Date.now() >= deadlineAt) break;
     }
 
-    if (!quotaExhaustedForKey) {
-      console.info('[GEMINI_KEY_ROTATION_CONTINUE]', {
-        pool: params.pool,
-        keyNumber: keyIndex + 1,
-        reason: 'no_success_on_current_key_try_next_key',
-      });
-    }
+    if (Date.now() >= deadlineAt) break;
   }
 
-  const fallbackMsg =
-    lastError instanceof Error ? lastError.message : 'تعذر الاتصال بجميع المفاتيح والنماذج المتاحة حالياً.';
-  throw new Error(
-    `فشلت محاولات Gemini على جميع المفاتيح المتاحة. السبب الأخير: ${fallbackMsg}`
-  );
-}
+  if (shouldStop()) throw new Error('تم إيقاف المهمة بواسطة المستخدم');
 
+  if (Date.now() >= deadlineAt) {
+    if (lastError) throw lastError;
+    throw Object.assign(new Error('انتهت المهلة المتاحة لمحاولات Gemini قبل اكتمال الطلب.'), {
+      status: 504,
+      statusCode: 504,
+    });
+  }
+
+  if (attemptedPairs === 0) {
+    throw Object.assign(
+      new Error('كل أزواج المفاتيح والنماذج المتاحة في فترة انتظار مؤقتة؛ أعد المحاولة بعد انتهاء التهدئة.'),
+      { status: 503, statusCode: 503 }
+    );
+  }
+
+  const lastMessage = lastError instanceof Error
+    ? lastError.message
+    : 'تعذر الاتصال بجميع المفاتيح والنماذج المتاحة حالياً.';
+  const finalError: any = new Error('فشلت محاولات Gemini على جميع المفاتيح والنماذج المتاحة. السبب الأخير: ' + lastMessage);
+  const finalStatus = Number(lastError?.status || lastError?.statusCode || 503);
+  finalError.status = finalStatus;
+  finalError.statusCode = finalStatus;
+  finalError.cause = lastError;
+  throw finalError;
+}
 export async function runVisionOcrStep(params: {
   base64Data: string;
   mimeType: string;
@@ -470,7 +602,7 @@ async function testGeminiRequest(
   pool: 'general' | 'vision',
   onStage: (stage: GeminiDiagnosticStage) => void,
 ): Promise<void> {
-  const ai = createClient(apiKey, 12_000);
+  const ai = createClient(apiKey, 30_000);
   const input = pool === 'general'
     ? 'Reply with exactly: OK'
     : [
@@ -484,20 +616,31 @@ async function testGeminiRequest(
 
   onStage('request_started');
   try {
-    const stream = await createGeminiStream(ai, model, input, undefined, 8);
-    onStage('response_received');
     let receivedText = '';
-    for await (const chunk of stream) {
-      const chunkText = typeof chunk?.text === 'string' ? chunk.text : '';
-      if (chunkText) {
-        receivedText += chunkText;
-        onStage('text_received');
-        break;
+    if (pool === 'vision') {
+      const response = await ai.models.generateContent({
+        model,
+        contents: normalizeGeminiContents(input),
+        config: { maxOutputTokens: 8, temperature: 0 },
+      });
+      onStage('response_received');
+      receivedText = String(response.text || '');
+    } else {
+      const stream = await createGeminiStream(ai, model, input, undefined, 8);
+      onStage('response_received');
+      for await (const chunk of stream) {
+        const chunkText = typeof chunk?.text === 'string' ? chunk.text : '';
+        if (chunkText) {
+          receivedText += chunkText;
+          onStage('text_received');
+          break;
+        }
       }
     }
     if (!receivedText.trim()) {
       throw new Error('تم الاتصال بخدمة Gemini لكن لم يصل نص مولّد من النموذج');
     }
+    onStage('text_received');
   } catch (err) {
     throw err;
   }
