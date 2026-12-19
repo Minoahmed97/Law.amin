@@ -483,6 +483,8 @@ export async function executeTaskNextStep(
             fileName: step.label,
             previousPartial: step.extractedText || '',
             keyOffset: idx + task.continuationCount,
+            pageNumber: step.pageNumber,
+            documentKind: step.documentKind,
             abortSignal: controller.signal,
           });
           assertTaskNotCancelled(taskId);
