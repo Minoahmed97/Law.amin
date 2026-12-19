@@ -183,11 +183,12 @@ export const RefutationView: React.FC<RefutationViewProps> = ({
 
     setError(null);
     setUploadingFiles(true);
-    setUploadStatus('جاري تجهيز الملفات واستخراج نصوص Word / PDF القابلة للقراءة محلياً...');
+    setUploadStatus(`تم اختيار ${files.length} ملف. جاري حفظ الملفات محلياً...`);
 
     try {
       // Persist every original file on this device before extraction or network transfer.
       const savedLocalFiles = await saveLocalDocumentFiles(activeCase.id, files);
+      setUploadStatus(`تم حفظ ${savedLocalFiles.length} ملف محلياً. جاري تجهيز النصوص والصور...`);
       const prepared = await prepareUploadedFiles(files, savedLocalFiles.map((item) => item.id), { includeVisionData: false });
       const visionDocumentIds = new Set(prepared.visionImages.map((image) => image.documentId));
       const localDocuments = groupLocalExtractedTexts(prepared.localExtractedTexts, visionDocumentIds);
@@ -262,19 +263,18 @@ export const RefutationView: React.FC<RefutationViewProps> = ({
           `تم حفظ ${steps.length} صورة/صفحة، وجاري استخراج النصوص بالتتابع عبر مسار الصور...`
         );
 
-        const taskPromise = startTask({
+        setUploadStatus(`تم حفظ ${savedLocalFiles.length} ملف محلياً. جاري استخراج ${steps.length} صورة/صفحة بالتتابع...`);
+        const completedTask = await startTask({
           type: 'ocr_batch',
           title: `استخراج نصوص (${steps.length} صورة/صفحة) — ${activeCase.name}`,
           caseId: activeCase.id,
           payload: { target: 'refutation' },
           steps,
         });
-        // Capture task id as soon as list updates
-        taskPromise
-          .then((t) => setActiveOcrTaskId(t.id))
-          .catch((err) =>
-            setError(err instanceof Error ? err.message : 'تعذر استخراج النصوص')
-          );
+        setActiveOcrTaskId(completedTask.id);
+        if (completedTask.status === 'failed') {
+          setError(completedTask.error || 'تعذر استخراج النصوص');
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر قراءة الملفات المرفوعة');
