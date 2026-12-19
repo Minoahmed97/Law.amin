@@ -254,6 +254,7 @@ async function runWithKeyAndModelPool(params: {
           code: errorValue?.code || null,
           message: String(errorValue?.message || err || 'Unknown Gemini error')
             .replace(/AIza[\w-]{20,}/g, '[REDACTED]')
+            .replace(/\bAQ[\w-]{20,}\b/g, '[REDACTED]')
             .slice(0, 300),
           outputChars: accumulated.length,
         });
@@ -430,6 +431,7 @@ function diagnosticError(err: unknown): { statusCode?: number; message: string }
   const raw = String(value?.message || value?.error?.message || value?.code || 'تعذر الاتصال بخدمة Gemini');
   const safe = raw
     .replace(/AIza[\w-]{20,}/g, '[مخفي]')
+    .replace(/\bAQ[\w-]{20,}\b/g, '[مخفي]')
     .replace(/key=[^&\s]+/gi, 'key=[مخفي]')
     .replace(/https?:\/\/[^\s]+/g, '[رابط محذوف]')
     .slice(0, 180);
@@ -491,8 +493,8 @@ async function testGeminiRequest(
 
     if (!response.ok) {
       const providerMessage = String(data?.error?.message || raw || response.statusText || 'Provider request failed')
-        .replace(/AIza[\\w-]{20,}/g, '[مخفي]')
-        .replace(/\\bAQ[\\w-]{20,}\\b/g, '[مخفي]')
+        .replace(/AIza[\w-]{20,}/g, '[مخفي]')
+        .replace(/\bAQ[\w-]{20,}\b/g, '[مخفي]')
         .slice(0, 180);
       const error = new Error(providerMessage) as Error & { status?: number; statusCode?: number };
       error.status = response.status;
