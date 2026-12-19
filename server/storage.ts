@@ -33,6 +33,8 @@ export type ServerTaskType =
   | 'drafting'
   | 'style_analysis'
   | 'case_summary'
+  | 'legal_qualification'
+  | 'draft_review'
   | 'chat_action';
 
 export type ServerTaskStatus = 'queued' | 'running' | 'continuing' | 'completed' | 'failed' | 'cancelled';
