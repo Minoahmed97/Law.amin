@@ -181,11 +181,12 @@ export const DraftingView: React.FC<DraftingViewProps> = ({
 
     setError(null);
     setUploading(true);
-    setUploadStatus('جاري استخراج النصوص من الملفات المرفوعة...');
+    setUploadStatus(`تم اختيار ${files.length} ملف. جاري حفظ الملفات محلياً...`);
 
     try {
       // Persist every original file on this device before extraction or network transfer.
       const savedLocalFiles = await saveLocalDocumentFiles(activeCase.id, files);
+      setUploadStatus(`تم حفظ ${savedLocalFiles.length} ملف محلياً. جاري تجهيز النصوص والصور...`);
       const prepared = await prepareUploadedFiles(files, savedLocalFiles.map((item) => item.id), { includeVisionData: false });
       const visionDocumentIds = new Set(prepared.visionImages.map((image) => image.documentId));
       const localDocuments = groupLocalExtractedTexts(prepared.localExtractedTexts, visionDocumentIds);
@@ -254,15 +255,14 @@ export const DraftingView: React.FC<DraftingViewProps> = ({
           );
           img.base64Data = '';
         }
-        void startTask({
+        setUploadStatus(`تم حفظ ${savedLocalFiles.length} ملف محلياً. جاري استخراج ${steps.length} صورة/صفحة بالتتابع...`);
+        await startTask({
           type: 'ocr_batch',
           title: `استخراج نصوص الصياغة الحرة (${steps.length} ملف/صفحة)`,
           caseId: activeCase.id,
           payload: { target: 'drafting' },
           steps,
-        }).catch((err) =>
-          setError(err instanceof Error ? err.message : 'تعذر استخراج النصوص')
-        );
+        });
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر قراءة الملفات');
