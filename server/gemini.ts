@@ -502,7 +502,7 @@ export async function runVisionOcrStep(params: {
     '- لا تضف وقائع أو أسماء أو أرقاماً أو تواريخ أو مواد قانونية أو أحكاماً غير ظاهرة في المستند.',
     '- إذا وجدت توقيعاً أو ختماً لا يمكن قراءة محتواه، فاذكر وجوده بإيجاز دون نسبة اسم أو مضمون إليه.',
     '- أخرج النص المستخرج فقط دون مقدمة أو تعليق أو تحليل، ولا تدّعِ دقة مطلقة.',
-  ].join('\\n');
+  ].join('\n');
 
   const pageInstruction = params.documentKind === 'pdf' && params.pageNumber
     ? 'هذه صورة الصفحة رقم ' + params.pageNumber + ' من ملف PDF. استخرج نص هذه الصفحة وحدها كاملاً، ولا تنتقل إلى صفحة أخرى. لا تلخص ولا تسقط أي جزء مقروء.'
@@ -515,12 +515,12 @@ export async function runVisionOcrStep(params: {
         'آخر ما تم استخراجه:',
         tail,
         'أكمل من النقطة التي توقفت عندها تماماً دون إعادة ما سبق. إذا أتممت كامل الصفحة اختم في آخر سطر مستقل بـ ' + COMPLETION_MARKER,
-      ].join('\\n')
+      ].join('\n')
     : [
         baseOcrPrompt,
         pageInstruction,
         'عند الانتهاء التام من استخراج كامل النص اختم في آخر سطر مستقل بـ ' + COMPLETION_MARKER,
-      ].join('\\n');
+      ].join('\n');
 
   return runWithKeyAndModelPool({
     pool: 'vision',
