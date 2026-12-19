@@ -6,6 +6,7 @@ type ModelDiagnosticItem = {
   model: string;
   success: boolean;
   durationMs: number;
+  stage: 'request_started' | 'waiting_for_provider' | 'response_received' | 'text_received' | 'completed';
   statusCode?: number;
   error?: string;
 };
@@ -56,6 +57,14 @@ export const GeminiDiagnostics: React.FC<GeminiDiagnosticsProps> = ({ onClose })
     }
   };
 
+  const stageLabel = (stage: ModelDiagnosticItem['stage']) => ({
+    request_started: 'بدأ إرسال الطلب',
+    waiting_for_provider: 'أُرسل الطلب؛ ننتظر رد Google',
+    response_received: 'وصل رد HTTP من Google',
+    text_received: 'وصل نص من النموذج',
+    completed: 'اكتمل الاختبار',
+  }[stage]);
+
   const renderPool = (title: string, pool: PoolResult | undefined) => (
     <section className="rounded-lg border border-[#E2E8F0] p-3 space-y-2">
       <div className="flex items-center justify-between gap-2">
@@ -88,6 +97,9 @@ export const GeminiDiagnostics: React.FC<GeminiDiagnosticsProps> = ({ onClose })
                       {modelResult.model}
                       <span className="font-normal text-[#64748B]"> · {modelResult.durationMs} ms</span>
                     </div>
+                    <p className={modelResult.success ? "text-emerald-700" : "text-[#64748B]"}>
+                      المرحلة: {stageLabel(modelResult.stage)}
+                    </p>
                     {!modelResult.success && (
                       <p className="text-red-700 break-words">
                         {modelResult.statusCode ? `HTTP ${modelResult.statusCode}: ` : ''}{modelResult.error || 'تعذر الاتصال'}
