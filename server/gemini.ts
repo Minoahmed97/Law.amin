@@ -286,7 +286,6 @@ async function runWithKeyAndModelPool(params: {
     : reserveRotationStart(params.pool, keys.length);
   let lastError: any = null;
   let attemptedPairs = 0;
-  let lastModel = models[0] || '';
 
   const shouldStop = () => Boolean(params.abortSignal?.aborted);
 
@@ -304,7 +303,6 @@ async function runWithKeyAndModelPool(params: {
       if (shouldStop()) throw new Error('تم إيقاف المهمة بواسطة المستخدم');
       const remainingMs = deadlineAt - Date.now();
       if (remainingMs < 5_000) break;
-      lastModel = model;
 
       const pair = apiKey + ':' + model;
       if (
@@ -315,7 +313,6 @@ async function runWithKeyAndModelPool(params: {
 
       attemptedPairs += 1;
       rotationInFlightPairs[params.pool].add(pair);
-      let pairPartial = '';
 
       try {
         for (let attempt = 1; attempt <= 2; attempt += 1) {
@@ -367,7 +364,6 @@ async function runWithKeyAndModelPool(params: {
               );
             }
 
-            pairPartial = accumulated;
             const incomplete = looksIncomplete(accumulated, params.requireMarker);
             console.info('[GEMINI_REQUEST_COMPLETE]', {
               pool: params.pool,
