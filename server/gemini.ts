@@ -437,7 +437,7 @@ async function testGeminiRequest(
 ): Promise<void> {
   // Bound the complete diagnostic, including reading the streamed response.
   // Timing out only the initial create() call can leave a stalled stream hanging.
-  const ai = createClient(apiKey, 9000);
+  const ai = createClient(apiKey, 12_000);
   const input = pool === 'general'
     ? 'Reply with exactly: GEMINI_CONNECTION_OK'
     : [
@@ -484,8 +484,8 @@ async function testGeminiRequest(
       diagnostic,
       new Promise<never>((_, reject) => {
         timeoutId = setTimeout(
-          () => reject(new Error('انتهت مهلة اختبار اتصال Gemini بعد 9 ثوانٍ')),
-          9000,
+          () => reject(new Error('انتهت مهلة اختبار اتصال Gemini بعد 12 ثانية')),
+          12_000,
         );
       }),
     ]);
