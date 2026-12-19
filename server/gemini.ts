@@ -1,4 +1,4 @@
-import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import { GoogleGenAI } from '@google/genai';
 import {
   getExecutionConfig,
   getGeneralKeys,
@@ -175,40 +175,31 @@ async function runWithKeyAndModelPool(params: {
       });
 
       try {
-        const rawInput = params.input as
-          | string
-          | Array<{ type?: string; text?: string; mime_type?: string; data?: string }>;
-        const contents = typeof rawInput === 'string'
-          ? [{ role: 'user' as const, parts: [{ text: rawInput }] }]
-          : [{
-              role: 'user' as const,
-              parts: rawInput.map((part) =>
-                part.type === 'image'
-                  ? { inlineData: { mimeType: part.mime_type || 'image/jpeg', data: part.data || '' } }
-                  : { text: part.text || '' }
-              ),
-            }];
-        const stream = await ai.models.generateContentStream({
+        const stream = await ai.interactions.create({
           model,
-          contents,
-          config: {
-            systemInstruction: params.systemInstruction,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          },
-        });
+          input: params.input as never,
+          system_instruction: params.systemInstruction,
+          generation_config: { thinking_level: 'low' },
+          stream: true,
+          store: false,
+          abortSignal: params.abortSignal,
+        } as never);
 
         console.info('[GEMINI_STREAM_OPEN]', {
           requestTag,
           elapsedMs: Date.now() - requestStartedAt,
         });
 
-        for await (const chunk of stream) {
+        for await (const event of stream) {
           if (params.abortSignal?.aborted) {
             throw new Error('تم إيقاف المهمة بواسطة المستخدم');
           }
-          const text = chunk.text || '';
-          if (text) {
-            accumulated += text;
+          if (
+            event.event_type === 'step.delta' &&
+            event.delta.type === 'text' &&
+            event.delta.text
+          ) {
+            accumulated += event.delta.text;
             if (!firstTextLogged) {
               firstTextLogged = true;
               console.info('[GEMINI_FIRST_TEXT]', {
@@ -451,45 +442,82 @@ async function testGeminiRequest(
   pool: 'general' | 'vision',
   onStage: (stage: GeminiDiagnosticStage) => void,
 ): Promise<void> {
-  const ai = createClient(apiKey, 12_000);
   const input = pool === 'general'
-    ? 'Reply with exactly: GEMINI_CONNECTION_OK'
-    : [
-        {
-          type: 'image',
-          mime_type: 'image/png',
-          data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADUlEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
-        },
-        {
-          type: 'text',
-          text: 'اختبار اتصال تقني فقط: هل استطعت استلام الصورة؟ أجب بكلمة OK.',
-        },
-      ];
+    ? {
+        contents: [{ role: 'user', parts: [{ text: 'Reply with exactly: OK' }] }],
+        generationConfig: { maxOutputTokens: 8 },
+      }
+    : {
+        contents: [{
+          role: 'user',
+          parts: [
+            {
+              inlineData: {
+                mimeType: 'image/png',
+                data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADUlEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
+              },
+            },
+            { text: 'Connection test only. Reply OK.' },
+          ],
+        }],
+        generationConfig: { maxOutputTokens: 8 },
+      };
 
-  const contents = typeof input === 'string'
-    ? [{ role: 'user' as const, parts: [{ text: input }] }]
-    : [{
-        role: 'user' as const,
-        parts: input.map((part: any) =>
-          part.type === 'image'
-            ? { inlineData: { mimeType: part.mime_type || 'image/png', data: part.data || '' } }
-            : { text: part.text || '' }
-        ),
-      }];
-
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 12_000);
   onStage('request_started');
-  const response = await ai.models.generateContent({
-    model,
-    contents,
-    config: { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } },
-  });
-  onStage('response_received');
+  try {
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        body: JSON.stringify(input),
+        signal: controller.signal,
+      },
+    );
+    onStage('response_received');
 
-  const responseText = String(response.text || '').trim();
-  if (!responseText) {
-    throw new Error('وصل رد من Gemini لكن بدون نص؛ تحقق من إعدادات النموذج أو محتوى الرد');
+    const raw = await response.text();
+    let data: any = {};
+    try {
+      data = raw ? JSON.parse(raw) : {};
+    } catch {
+      data = {};
+    }
+
+    if (!response.ok) {
+      const providerMessage = String(data?.error?.message || raw || response.statusText || 'Provider request failed')
+        .replace(/AIza[\\w-]{20,}/g, '[مخفي]')
+        .replace(/\\bAQ[\\w-]{20,}\\b/g, '[مخفي]')
+        .slice(0, 180);
+      const error = new Error(providerMessage) as Error & { status?: number; statusCode?: number };
+      error.status = response.status;
+      error.statusCode = response.status;
+      throw error;
+    }
+
+    const responseText = Array.isArray(data?.candidates?.[0]?.content?.parts)
+      ? data.candidates[0].content.parts
+          .map((part: any) => typeof part?.text === 'string' ? part.text : '')
+          .join('')
+          .trim()
+      : '';
+    if (!responseText) {
+      throw new Error('وصل رد HTTP ناجح من Google لكن لم يصل نص مولّد من النموذج');
+    }
+    onStage('text_received');
+  } catch (err) {
+    if (controller.signal.aborted) {
+      throw new Error('انتهت مهلة انتظار رد Gemini بعد 12 ثانية');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
   }
-  onStage('text_received');
 }
 
 export async function runGeminiConnectionDiagnostics(): Promise<GeminiDiagnosticResult[]> {
