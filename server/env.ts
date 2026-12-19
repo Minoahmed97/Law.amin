@@ -100,10 +100,10 @@ export function getVisionModels(): string[] {
 export function getExecutionConfig() {
   // Match the former backend's long-running rotation window. Each call is
   // still bounded individually; Vercel Workflow persists the task between steps.
-  const rawMaxMs = Number(process.env.VERCEL_MAX_EXECUTION_MS || 270000);
+  const rawMaxMs = Number(process.env.VERCEL_MAX_EXECUTION_MS || 285000);
   const maxExecutionMs = Number.isFinite(rawMaxMs)
-    ? Math.max(15000, Math.min(285000, rawMaxMs))
-    : 270000;
+    ? Math.max(15000, Math.min(290000, rawMaxMs))
+    : 285000;
 
   const rawCont = Number(process.env.MAX_AUTO_CONTINUATIONS || 6);
   const maxAutoContinuations = Number.isFinite(rawCont)
