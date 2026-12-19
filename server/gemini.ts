@@ -438,9 +438,9 @@ function diagnosticError(err: unknown): { statusCode?: number; message: string }
   const statusCode = Number.isFinite(candidateStatus) && candidateStatus > 0 ? candidateStatus : undefined;
   const raw = String(value?.message || value?.error?.message || value?.code || 'تعذر الاتصال بخدمة Gemini');
   const safe = raw
-    .replace(/AIza[\\w-]{20,}/g, '[مخفي]')
-    .replace(/key=[^&\\s]+/gi, 'key=[مخفي]')
-    .replace(/https?:\\/\\/[^\\s]+/g, '[رابط محذوف]')
+    .replace(/AIza[\w-]{20,}/g, '[مخفي]')
+    .replace(/key=[^&\s]+/gi, 'key=[مخفي]')
+    .replace(/https?:\/\/[^\s]+/g, '[رابط محذوف]')
     .slice(0, 180);
   return { ...(statusCode ? { statusCode } : {}), message: safe };
 }
