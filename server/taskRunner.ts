@@ -279,6 +279,112 @@ function buildCaseSummaryPrompt(payload: Record<string, unknown>): string {
 ${prevSummary ? `التلخيص السابق:\n${prevSummary}\n\n` : ''}${facts ? `الوقائع الحالية:\n${facts.slice(0, 6000)}\n\n` : ''}${requests ? `الطلبات:\n${requests}\n\n` : ''}${latestRefutation ? `خلاصة آخر تفنيد:\n${latestRefutation.slice(0, 4000)}\n\n` : ''}${latestDraft ? `خلاصة آخر صياغة:\n${latestDraft.slice(0, 4000)}\n\n` : ''}`;
 }
 
+function buildLegalQualificationPrompt(payload: Record<string, unknown>): string {
+  const facts = String(payload.facts || payload.disputeDetails || '').trim();
+  const requests = String(payload.requests || '').trim();
+  const clientGoals = String(payload.clientGoals || '').trim();
+  const priorAnalysis = String(payload.caseSummary || payload.priorAnalysis || '').trim();
+  const strategy = prepareLegalStrategy({
+    task: 'qualification',
+    facts,
+    disputeDetails: facts,
+    requests,
+    clientGoals,
+    priorAnalysis,
+    customInstructions: 'دراسة الموقف والبدائل السابقة على التقاضي دون إنشاء مستند قضائي أو إعادة التفنيد.',
+  });
+  const factLedger = formatFactCompletenessLedger(
+    buildFactCompletenessLedger([{ label: 'تفاصيل النزاع والوقائع المقدمة', text: facts }])
+  );
+
+  return [
+    '[مهمة دراسة الموقف القانوني والبدائل قبل التقاضي — وفق القانون المصري]',
+    'هذه المهمة ليست إعادة للتفنيد أو تقريراً لتكييف الدعوى وتحديد نوع الصحيفة؛ التفنيد هو المسؤول عن تحليل المستندات وتحديد المستند القضائي.',
+    'ابدأ بخلاصة عملية تجيب عن سؤال المحامي: هل الموقف صالح لاتخاذ إجراء الآن، أم يلزم استكمال دليل أو اتخاذ خطوة سابقة؟',
+    'افحص الوقائع الثابتة والادعاءات والبيانات الناقصة، ومراكز الأطراف ومصادر الالتزام والمواعيد والإجراءات السابقة ذات الصلة.',
+    'قيّم قوة الموقف ومواطن الضعف ومخاطر الإثبات والتقادم أو السقوط أو فوات المواعيد عند انطباقها، وحدد المستندات والأدلة الناقصة تحديداً عملياً.',
+    'قارن البدائل السابقة على التقاضي بحسب ملاءمتها للوقائع: التفاوض أو التسوية أو الصلح، توجيه إنذار أو إعذار رسمي، تقديم تظلم أو شكوى أو طلب إداري، طلب إثبات حالة أو ندب خبير أو إجراء تحفظي، أو رفع الدعوى عند اكتمال شروطها.',
+    'لكل بديل بيّن غرضه ومتطلباته ومخاطره وأثره الإجرائي المتوقع دون الجزم بما لا تسنده الأوراق. اذكر متى يكون التقاضي هو المسار الأنسب وما الذي يجب استيفاؤه قبله.',
+    'لا تنشئ صحيفة أو مذكرة أو تقرير تفنيد، ولا تعِد تحديد نوع المستند القضائي؛ يمكن للمحامي نقل الوقائع والدراسة لاحقاً إلى الصياغة واختيار نوع المستند بنفسه.',
+    'لا تستخدم خزنة المحامي أو نماذجها. لا تختلق واقعة أو مادة قانونية أو حكماً أو رقم طعن؛ وإذا تعذر التيقن من مرجع فاذكر أنه يحتاج إلى تحقق.',
+    '',
+    '[سياق الاستراتيجية القانونية]',
+    strategy.context,
+    '',
+    '[مراجعة اكتمال الوقائع]',
+    factLedger,
+    '',
+    '[تفاصيل النزاع]',
+    facts,
+    '',
+    '[طلبات أو هدف المحامي]',
+    requests || clientGoals || 'لم يحدد المحامي طلباً أو هدفاً إضافياً؛ قيّم الموقف من الوقائع المقدمة فقط.',
+    priorAnalysis ? '\n[ملخص سابق للقضية]\n' + priorAnalysis : '',
+    '',
+    'أخرج توصية مهنية موجزة للمحامي بين [[AMIN_STRATEGY]] و[[/AMIN_STRATEGY]] ثم الدراسة الكاملة بين [[AMIN_DOCUMENT]] و[[/AMIN_DOCUMENT]]. لا تعرض سلسلة التفكير الداخلية ولا تكرر العلامات داخل النص.',
+  ].join('\n');
+}
+
+function buildDraftReviewPrompt(payload: Record<string, unknown>): string {
+  const draftText = String(payload.draftText || '').trim();
+  const facts = String(payload.facts || '').trim();
+  const requests = String(payload.requests || '').trim();
+  const caseContext = String(payload.caseContext || '').trim();
+  const styleProfile = String(payload.styleProfile || '').trim();
+  const workType = String(payload.workType || 'مستند قانوني');
+  const enhancementType = String(payload.enhancementType || 'auditCheck');
+  const strategy = prepareLegalStrategy({
+    task: 'refinement',
+    facts,
+    requests,
+    priorDraft: draftText,
+    priorAnalysis: caseContext,
+    judicialWorkType: workType,
+    customInstructions: 'مراجعة المسودة الحالية وتحسينها مع الحفاظ على الوقائع والطلبات والبنية الصحيحة.',
+  });
+  const enhancementLabels: Record<string, string> = {
+    moreDecisive: 'اجعل الصياغة أكثر حسماً وقوة قانونية مع تعزيز العبارات القضائية الصارمة.',
+    addPrecedents: 'راجع الحاجة إلى مبادئ وأحكام قضائية مصرية مؤيدة، ولا تضف أي حكم أو رقم طعن إلا إذا كان متحققاً؛ وإلا ضع تنبيهاً للتحقق.',
+    addProceduralDefenses: 'افحص الدفوع الشكلية والإجرائية ذات الصلة فقط، ولا تضف أي دفع إلا إذا كان له سند محدد ظاهر في المسودة أو سياق القضية.',
+    auditCheck: 'راجع المسودة وتأكد من اكتمال الديباجة والوقائع والأسباب والأسانيد والطلبات الختامية.',
+  };
+  const styleBlock = styleProfile
+    ? '\n[بصمة أسلوب المحامي — محاكاة الأسلوب فقط دون استيراد بيانات قضايا أو ترويسات]\n' + styleProfile
+    : '';
+
+  return [
+    '[تدقيق ومراجعة قانونية عميقة للمسودة القضائية]',
+    'الهدف المطلوب: ' + (enhancementLabels[enhancementType] || enhancementLabels.auditCheck),
+    '[ملف الاستراتيجية القانونية وسياق القضية]',
+    strategy.context,
+    styleBlock,
+    '[الوقائع والطلبات المرجعية]',
+    facts,
+    requests ? '\n[الطلبات التي حددها المحامي]\n' + requests : '',
+    caseContext ? '\n[سياق القضية السابق]\n' + caseContext : '',
+    '[المسودة الحالية — المرجع الأساسي ولا يجوز إسقاط عناصرها الصحيحة]',
+    draftText,
+    'لا تكتفِ بالتحسين اللغوي. افحص المسودة نقطة نقطة بحثاً عن واقعة أو مستند أو دفع أو طلب مؤثر تم إغفاله، أو تناقض بين الوقائع والأسباب والطلبات، أو قفزة منطقية أو افتراض غير ثابت، أو ضعف في التكييف أو في تسلسل الواقعة ← الدليل ← القاعدة القانونية ← التطبيق ← النتيجة، أو استناد إلى مادة أو حكم أو رقم طعن غير مؤكد، أو مواضع تحتاج معلومة أو مستنداً إضافياً.',
+    'أصلح ما يمكن إصلاحه اعتماداً على النص والمعلومات المتاحة فقط، ولا تخترع وقائع أو مستندات أو أحكاماً. لا تضف دفعاً أو ثغرة أو خطأً إجرائياً/موضوعياً إلا إذا أمكن ربطه بواقعة أو مستند محدد وبيان أثره؛ لا تفترض فوات ميعاد أو بطلان إعلان أو عدم اختصاص أو عدم قبول أو انعدام صفة/مصلحة أو تزويراً بلا سند فعلي.',
+    'إذا كانت هناك علامة محددة تحتاج مراجعة، فاذكرها كنقطة تحقق لا كدفع ثابت. إذا كان التعديل يتطلب تحققاً خارجياً، ضع تنبيهاً واضحاً بدلاً من الاختلاق.',
+    'في الطلبات الختامية: لا تؤلف طلبات جديدة لمجرد أن صياغتها تبدو قانونية. اربط كل طلب بالوقائع والدفوع والأسباب والنتيجة الموجودة في المسودة وبأي طلب أصلي أدخله المحامي. احذف أو عدّل فقط ما ثبت أنه غير متسق، ولا تضف طلباً جديداً بلا سند.',
+    'حافظ على ديباجة المحامي وترويته واسمه واسم مكتبه وأي عناصر ثابتة من بصمته إذا كانت واضحة في المسودة أو سياق الخزنة؛ لا تحذفها باعتبارها بيانات قديمة، واحذف فقط بيانات القضية القديمة غير التابعة للقضية الحالية.',
+    'لا تحذف نقطة مؤثرة لمجرد الاختصار، ولا تطل أو تكرر ما لا يحتاج إلى تفصيل. لا تضع «الأسانيد القانونية» أو «السند القانوني» كعنوان مستقل؛ أدخل القواعد القانونية في موضعها الطبيعي داخل الحجة. لا تعرض سلسلة التفكير الداخلية.',
+    'أخرج أولاً توصية مهنية موجزة للمحامي بين العلامتين [[AMIN_STRATEGY]] و[[/AMIN_STRATEGY]]، وتقتصر على أهم نتيجة من التدقيق وأي مخاطرة أو نقص مؤثر وهل يلزم إجراء أو مستند إضافي. بعد ذلك أخرج النسخة القانونية المنقحة كاملة بين العلامتين [[AMIN_DOCUMENT]] و[[/AMIN_DOCUMENT]] دون مقدمة محادثية أو نص خارج النسخة.',
+  ].join('\n');
+}
+
+function extractTaggedSection(raw: string, tag: string): string {
+  const open = '[[' + tag + ']]';
+  const close = '[[/' + tag + ']]';
+  const start = raw.indexOf(open);
+  if (start < 0) return '';
+  const contentStart = start + open.length;
+  const end = raw.indexOf(close, contentStart);
+  if (end < 0) return '';
+  return raw.slice(contentStart, end).trim();
+}
+
 function buildChatActionPrompt(payload: Record<string, unknown>): {
   prompt: string;
   mode: 'edit' | 'qa' | 'extract';
@@ -615,6 +721,50 @@ export async function executeTaskNextStep(
       return task;
     }
 
+    if (task.type === 'legal_qualification') {
+      const prompt = buildLegalQualificationPrompt(task.payload);
+      const res = await runGeneralTextStep({
+        prompt,
+        previousPartial: task.partialText,
+        requireMarker: true,
+        keyOffset: task.continuationCount,
+        abortSignal: controller.signal,
+      });
+      assertTaskNotCancelled(taskId);
+
+      task.partialText = smartMergeContinuation(task.partialText, res.text);
+      if (!res.completed) {
+        if (task.continuationCount < maxAutoContinuations) {
+          task.continuationCount += 1;
+          task.status = 'continuing';
+          saveProgress(task);
+          return task;
+        }
+        task.status = 'failed';
+        task.error = 'توقفت دراسة الموقف قبل اكتمالها؛ تم حفظ النص الجزئي ولم يُعتمد كتقرير نهائي.';
+        saveProgress(task);
+        if (writeThrough) await sendPushToAll({
+          title: 'أمين — لم تكتمل دراسة الموقف',
+          body: 'تم حفظ النص الجزئي، لكن تعذر اعتماد الدراسة كمكتملة.',
+          taskId: task.id,
+        });
+        return task;
+      }
+
+      const completedText = cleanCompletionMarker(task.partialText);
+      const recommendation = extractTaggedSection(completedText, 'AMIN_STRATEGY');
+      const report = extractTaggedSection(completedText, 'AMIN_DOCUMENT') || completedText;
+      task.status = 'completed';
+      task.result = { recommendation, report, modelUsed: res.modelUsed };
+      saveProgress(task);
+      if (writeThrough) await sendPushToAll({
+        title: 'أمين — اكتملت دراسة الموقف قبل التقاضي',
+        body: 'أصبح تقرير دراسة الموقف والبدائل محفوظاً في ملف القضية.',
+        taskId: task.id,
+      });
+      return task;
+    }
+
     if (task.type === 'drafting') {
       const prompt = buildDraftingPrompt(task.payload);
       const res = await runGeneralTextStep({
@@ -664,6 +814,64 @@ export async function executeTaskNextStep(
       if (writeThrough) await sendPushToAll({
         title: 'أمين — اكتملت الصياغة القانونية',
         body: `تم إنجاز الصياغة المطلوبة وهي جاهزة للمراجعة والنقل إلى المحرر.`,
+        taskId: task.id,
+      });
+      return task;
+    }
+
+    if (task.type === 'draft_review') {
+      const prompt = buildDraftReviewPrompt(task.payload);
+      const res = await runGeneralTextStep({
+        prompt,
+        previousPartial: task.partialText,
+        requireMarker: true,
+        keyOffset: task.continuationCount,
+        abortSignal: controller.signal,
+      });
+      assertTaskNotCancelled(taskId);
+
+      task.partialText = smartMergeContinuation(task.partialText, res.text);
+      if (!res.completed) {
+        if (task.continuationCount < maxAutoContinuations) {
+          task.continuationCount += 1;
+          task.status = 'continuing';
+          saveProgress(task);
+          return task;
+        }
+        task.status = 'failed';
+        task.error = 'توقفت مراجعة المسودة قبل اكتمالها؛ تم حفظ النص الجزئي ولم يُعتمد كتقرير نهائي.';
+        saveProgress(task);
+        if (writeThrough) await sendPushToAll({
+          title: 'أمين — لم تكتمل مراجعة المسودة',
+          body: 'تم حفظ النص الجزئي، لكن تعذر اعتماد المراجعة كنسخة مكتملة.',
+          taskId: task.id,
+        });
+        return task;
+      }
+
+      const completedText = cleanCompletionMarker(task.partialText);
+      const recommendation = extractTaggedSection(completedText, 'AMIN_STRATEGY');
+      const reviewedDraft = extractTaggedSection(completedText, 'AMIN_DOCUMENT');
+      if (!reviewedDraft) {
+        task.status = 'failed';
+        task.error = 'انتهت المراجعة دون إرجاع نسخة منقحة كاملة؛ لم يتم استبدال المسودة الحالية.';
+        saveProgress(task);
+        return task;
+      }
+      const qualityIssues = inspectGeneratedArabicText(reviewedDraft);
+      task.status = 'completed';
+      task.result = {
+        recommendation,
+        reviewedDraft,
+        reviewReport: recommendation || 'اكتملت مراجعة المسودة.',
+        qualityIssues,
+        workType: String(task.payload.workType || ''),
+        modelUsed: res.modelUsed,
+      };
+      saveProgress(task);
+      if (writeThrough) await sendPushToAll({
+        title: 'أمين — اكتملت مراجعة المسودة القانونية',
+        body: 'تم حفظ التوصية والنسخة المنقحة دون استبدال المسودة الأصلية تلقائياً.',
         taskId: task.id,
       });
       return task;
