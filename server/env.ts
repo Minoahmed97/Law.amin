@@ -42,6 +42,20 @@ function collectNumberedKeys(prefix: string): string[] {
   return entries.map((e) => e.val);
 }
 
+function isValidGeminiKey(raw: string): boolean {
+  const key = sanitizeGeminiKey(raw);
+  return Boolean(
+    key &&
+    key.length >= 10 &&
+    (key.startsWith('AQ.') || key.startsWith('AIza')) &&
+    key !== 'MY_GEMINI_API_KEY' &&
+    !key.includes('MY_GEMINI') &&
+    !key.includes('...') &&
+    key !== 'undefined' &&
+    key !== 'null'
+  );
+}
+
 function uniqueOrdered(items: string[]): string[] {
   const seen = new Set<string>();
   const result: string[] = [];
@@ -59,7 +73,7 @@ export function getGeneralKeys(): string[] {
     ...parseKeyList(process.env.GEMINI_GENERAL_KEYS),
     ...collectNumberedKeys('GEMINI_GENERAL_KEY_'),
   ]);
-  if (currentNames.length) return currentNames;
+  if (currentNames.length) return currentNames.filter(isValidGeminiKey);
 
   // Backward-compatible aliases used by the former backend key pool.
   return uniqueOrdered([
@@ -69,7 +83,7 @@ export function getGeneralKeys(): string[] {
     ...collectNumberedKeys('GEMINI_KEY_'),
     ...parseKeyList(process.env.GOOGLE_GENAI_API_KEY),
     ...parseKeyList(process.env.GOOGLE_API_KEY),
-  ]);
+  ]).filter(isValidGeminiKey);
 }
 
 export function getVisionKeys(): string[] {
@@ -77,14 +91,14 @@ export function getVisionKeys(): string[] {
     ...parseKeyList(process.env.GEMINI_VISION_KEYS),
     ...collectNumberedKeys('GEMINI_VISION_KEY_'),
   ]);
-  if (currentNames.length) return currentNames;
+  if (currentNames.length) return currentNames.filter(isValidGeminiKey);
 
   // Keep the old OCR-only environment names isolated from the general pool.
   return uniqueOrdered([
     ...parseKeyList(process.env.GEMINI_OCR_API_KEYS),
     ...parseKeyList(process.env.GEMINI_OCR_API_KEY),
     ...collectNumberedKeys('GEMINI_OCR_API_KEY_'),
-  ]);
+  ]).filter(isValidGeminiKey);
 }
 
 export function getGeneralModels(): string[] {
