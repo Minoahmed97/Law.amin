@@ -79,6 +79,13 @@ export const RefutationView: React.FC<RefutationViewProps> = ({
         t.status === 'continuing')
   );
 
+  const liveQualificationTask = tasks.find(
+    (t) =>
+      t.type === 'legal_qualification' &&
+      t.caseId === activeCase.id &&
+      (t.status === 'queued' || t.status === 'running' || t.status === 'continuing')
+  );
+
   // Apply every saved OCR result, including successful files from a partially failed batch.
   // Rebuild from per-file steps when the aggregate result is missing.
   useEffect(() => {
@@ -172,6 +179,61 @@ export const RefutationView: React.FC<RefutationViewProps> = ({
           kind: 'refutation',
           title: `تفنيد قانوني (${workType})`,
           summarySnippet: analysis.slice(0, 220),
+        },
+      ],
+    }));
+  }, [tasks, activeCase.id, onUpdateCase]);
+
+  const handleStudyPosition = async () => {
+    if (!activeCase.facts.trim()) {
+      setError('يرجى إدخال تفاصيل النزاع أو رفع المستندات أولاً قبل دراسة الموقف.');
+      return;
+    }
+    setError(null);
+    try {
+      const task = await startTask({
+        type: 'legal_qualification',
+        title: `دراسة الموقف قبل التقاضي: ${activeCase.name}`,
+        caseId: activeCase.id,
+        payload: {
+          facts: activeCase.facts,
+          requests: activeCase.requests,
+          clientGoals: activeCase.requests,
+          caseSummary: activeCase.summaryReport || '',
+        },
+      });
+      if (task.status === 'failed') setError(task.error || 'تعذر إتمام دراسة الموقف.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر بدء دراسة الموقف.');
+    }
+  };
+
+  useEffect(() => {
+    const completed = tasks
+      .filter((t) =>
+        t.type === 'legal_qualification' &&
+        t.caseId === activeCase.id &&
+        t.status === 'completed' &&
+        !appliedTaskIdsRef.current.has(t.id)
+      )
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .pop();
+    if (!completed) return;
+    appliedTaskIdsRef.current.add(completed.id);
+    const recommendation = String(completed.result?.recommendation || '');
+    const report = String(completed.result?.report || completed.partialText || '');
+    onUpdateCase((prev) => ({
+      ...prev,
+      qualificationRecommendation: recommendation,
+      qualificationReport: report,
+      history: [
+        ...prev.history,
+        {
+          id: `h_${completed.id}`,
+          timestamp: completed.updatedAt || new Date().toISOString(),
+          kind: 'qualification',
+          title: 'دراسة الموقف القانوني قبل التقاضي',
+          summarySnippet: (recommendation || report).slice(0, 220),
         },
       ],
     }));
@@ -324,6 +386,12 @@ export const RefutationView: React.FC<RefutationViewProps> = ({
       liveRefTask.status === 'running' ||
       liveRefTask.status === 'continuing');
 
+  const isQualificationBusy =
+    liveQualificationTask &&
+    (liveQualificationTask.status === 'queued' ||
+      liveQualificationTask.status === 'running' ||
+      liveQualificationTask.status === 'continuing');
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-[#E2E8F0] pb-4">
@@ -475,8 +543,41 @@ export const RefutationView: React.FC<RefutationViewProps> = ({
             )}
             <span>{isRefBusy ? 'جاري التفنيد والاستكمال...' : 'بدء التفنيد القانوني'}</span>
           </button>
+          <button
+            type="button"
+            disabled={Boolean(isQualificationBusy || isOcrBusy || !activeCase.facts.trim())}
+            onClick={() => void handleStudyPosition()}
+            className="w-full min-h-[44px] rounded-lg border border-[#9A7B2C] bg-white text-[#7A6123] text-sm font-semibold hover:bg-[#FBF8EF] disabled:opacity-50 transition-colors inline-flex items-center justify-center gap-2 cursor-pointer"
+          >
+            {isQualificationBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+            <span>{isQualificationBusy ? 'جاري دراسة الموقف قبل التقاضي...' : 'دراسة الموقف قبل التقاضي'}</span>
+          </button>
         </div>
       </div>
+
+      {isQualificationBusy && liveQualificationTask?.partialText && (
+        <div className="bg-white border border-[#CBD5E1] rounded-xl p-4 sm:p-5">
+          <div className="text-xs text-[#64748B] mb-2">جاري إعداد دراسة الموقف في الخلفية وحفظ التقدم تلقائياً...</div>
+          <div className="text-sm text-[#334155] whitespace-pre-wrap leading-relaxed max-h-[220px] overflow-y-auto">{liveQualificationTask.partialText}</div>
+        </div>
+      )}
+
+      {activeCase.qualificationReport && (
+        <div className="bg-white border border-[#E2E8F0] rounded-xl p-5 sm:p-6 space-y-4">
+          <div>
+            <div className="text-xs text-[#64748B]">دراسة مستقلة قبل التقاضي</div>
+            <h3 className="text-base font-bold text-[#0F2942] mt-1">الموقف القانوني والبدائل المتاحة</h3>
+          </div>
+          {activeCase.qualificationRecommendation && (
+            <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-sm leading-7 whitespace-pre-wrap">
+              {activeCase.qualificationRecommendation}
+            </div>
+          )}
+          <div className="font-legal text-[16px] text-[#0F172A] leading-loose whitespace-pre-wrap">
+            {activeCase.qualificationReport}
+          </div>
+        </div>
+      )}
 
       {isRefBusy && liveRefTask?.partialText && (
         <div className="bg-white border border-[#CBD5E1] rounded-xl p-4 sm:p-5">
