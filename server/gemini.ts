@@ -525,9 +525,11 @@ export async function runGeminiConnectionDiagnostics(): Promise<GeminiDiagnostic
             model,
             success: false,
             durationMs: Date.now() - modelStartedAt,
-            stage: isTimeout
-              ? (stage === 'request_started' ? 'waiting_for_provider' : stage)
-              : stage,
+            stage: failure.statusCode
+              ? 'response_received'
+              : isTimeout && stage === 'request_started'
+                ? 'waiting_for_provider'
+                : stage,
             ...(failure.statusCode ? { statusCode: failure.statusCode } : {}),
             error: message,
           });
