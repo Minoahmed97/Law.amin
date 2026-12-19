@@ -43,6 +43,8 @@ export type ServerTaskType =
   | 'drafting'
   | 'style_analysis'
   | 'case_summary'
+  | 'legal_qualification'
+  | 'draft_review'
   | 'chat_action';
 
 export type ServerTaskStatus = 'queued' | 'running' | 'continuing' | 'completed' | 'failed' | 'cancelled';
@@ -79,7 +81,7 @@ export interface UploadedDocMeta {
 export interface CaseHistoryEntry {
   id: string;
   timestamp: string;
-  kind: 'ocr' | 'refutation' | 'drafting' | 'chat_edit';
+  kind: 'ocr' | 'refutation' | 'drafting' | 'chat_edit' | 'qualification' | 'draft_review';
   title: string;
   summarySnippet: string;
 }
@@ -91,6 +93,8 @@ export interface LegalCase {
   requests: string;
   uploadedFiles: UploadedDocMeta[];
   refutationAnalysis: string;
+  qualificationRecommendation?: string;
+  qualificationReport?: string;
   refutationWorkType: string;
   refutationDraftingPrompt: string;
   refutationFactAudit?: {
@@ -104,6 +108,9 @@ export interface LegalCase {
   };
   draftQualityIssues?: string[];
   draftText: string;
+  draftReviewRecommendation?: string;
+  draftReviewReport?: string;
+  draftReviewedText?: string;
   draftWorkType: string;
   summaryReport: string;
   summaryUpdatedAt?: string;
