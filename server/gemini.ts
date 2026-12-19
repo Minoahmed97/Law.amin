@@ -401,10 +401,18 @@ export async function runGeneralTextStep(params: {
 }
 
 
+export type GeminiDiagnosticStage =
+  | 'request_started'
+  | 'waiting_for_provider'
+  | 'response_received'
+  | 'text_received'
+  | 'completed';
+
 export interface GeminiModelDiagnostic {
   model: string;
   success: boolean;
   durationMs: number;
+  stage: GeminiDiagnosticStage;
   statusCode?: number;
   error?: string;
 }
@@ -419,24 +427,30 @@ export interface GeminiDiagnosticResult {
 }
 
 function diagnosticError(err: unknown): { statusCode?: number; message: string } {
-  const value = err as { status?: number; code?: string; message?: string; error?: { status?: number; code?: string; message?: string } };
-  const statusCode = Number(value?.status ?? value?.error?.status);
+  const value = err as {
+    status?: number; statusCode?: number; code?: string; message?: string;
+    error?: { status?: number; code?: string; message?: string };
+    response?: { status?: number };
+  };
+  const candidateStatus = Number(
+    value?.status ?? value?.statusCode ?? value?.response?.status ?? value?.error?.status
+  );
+  const statusCode = Number.isFinite(candidateStatus) && candidateStatus > 0 ? candidateStatus : undefined;
   const raw = String(value?.message || value?.error?.message || value?.code || 'تعذر الاتصال بخدمة Gemini');
   const safe = raw
-    .replace(/AIza[\w-]{20,}/g, '[مخفي]')
-    .replace(/key=[^&\s]+/gi, 'key=[مخفي]')
-    .replace(/https?:\/\/[^\s]+/g, '[رابط محذوف]')
+    .replace(/AIza[\\w-]{20,}/g, '[مخفي]')
+    .replace(/key=[^&\\s]+/gi, 'key=[مخفي]')
+    .replace(/https?:\\/\\/[^\\s]+/g, '[رابط محذوف]')
     .slice(0, 180);
-  return { ...(Number.isFinite(statusCode) && statusCode > 0 ? { statusCode } : {}), message: safe };
+  return { ...(statusCode ? { statusCode } : {}), message: safe };
 }
 
 async function testGeminiRequest(
   apiKey: string,
   model: string,
-  pool: 'general' | 'vision'
+  pool: 'general' | 'vision',
+  onStage: (stage: GeminiDiagnosticStage) => void,
 ): Promise<void> {
-  // Bound the complete diagnostic, including reading the streamed response.
-  // Timing out only the initial create() call can leave a stalled stream hanging.
   const ai = createClient(apiKey, 12_000);
   const input = pool === 'general'
     ? 'Reply with exactly: GEMINI_CONNECTION_OK'
@@ -452,46 +466,30 @@ async function testGeminiRequest(
         },
       ];
 
-  let timeoutId: ReturnType<typeof setTimeout> | undefined;
-  const diagnostic = (async () => {
-    const contents = typeof input === 'string'
-      ? [{ role: 'user' as const, parts: [{ text: input }] }]
-      : [{
-          role: 'user' as const,
-          parts: input.map((part: any) =>
-            part.type === 'image'
-              ? { inlineData: { mimeType: part.mime_type || 'image/png', data: part.data || '' } }
-              : { text: part.text || '' }
-          ),
-        }];
-    const stream = await ai.models.generateContentStream({
-      model,
-      contents,
-      config: { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } },
-    });
+  const contents = typeof input === 'string'
+    ? [{ role: 'user' as const, parts: [{ text: input }] }]
+    : [{
+        role: 'user' as const,
+        parts: input.map((part: any) =>
+          part.type === 'image'
+            ? { inlineData: { mimeType: part.mime_type || 'image/png', data: part.data || '' } }
+            : { text: part.text || '' }
+        ),
+      }];
 
-    let receivedText = false;
-    for await (const chunk of stream) {
-      if (chunk.text) receivedText = true;
-    }
-    if (!receivedText) {
-      throw new Error('فتح الاتصال مع Gemini، لكن لم تصل استجابة نصية');
-    }
-  })();
+  onStage('request_started');
+  const response = await ai.models.generateContent({
+    model,
+    contents,
+    config: { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } },
+  });
+  onStage('response_received');
 
-  try {
-    await Promise.race([
-      diagnostic,
-      new Promise<never>((_, reject) => {
-        timeoutId = setTimeout(
-          () => reject(new Error('انتهت مهلة اختبار اتصال Gemini بعد 12 ثانية')),
-          12_000,
-        );
-      }),
-    ]);
-  } finally {
-    if (timeoutId) clearTimeout(timeoutId);
+  const responseText = String(response.text || '').trim();
+  if (!responseText) {
+    throw new Error('وصل رد من Gemini لكن بدون نص؛ تحقق من إعدادات النموذج أو محتوى الرد');
   }
+  onStage('text_received');
 }
 
 export async function runGeminiConnectionDiagnostics(): Promise<GeminiDiagnosticResult[]> {
@@ -509,21 +507,29 @@ export async function runGeminiConnectionDiagnostics(): Promise<GeminiDiagnostic
       // merely because one model timed out.
       for (const model of models) {
         const modelStartedAt = Date.now();
+        let stage: GeminiDiagnosticStage = 'request_started';
         try {
-          await testGeminiRequest(key, model, pool);
+          await testGeminiRequest(key, model, pool, (nextStage) => { stage = nextStage; });
+          stage = 'completed';
           modelResults.push({
             model,
             success: true,
             durationMs: Date.now() - modelStartedAt,
+            stage,
           });
         } catch (err) {
           const failure = diagnosticError(err);
+          const message = failure.message;
+          const isTimeout = /timeout|timed out|انتهت مهلة/i.test(message);
           modelResults.push({
             model,
             success: false,
             durationMs: Date.now() - modelStartedAt,
+            stage: isTimeout
+              ? (stage === 'request_started' ? 'waiting_for_provider' : stage)
+              : stage,
             ...(failure.statusCode ? { statusCode: failure.statusCode } : {}),
-            error: failure.message,
+            error: message,
           });
         }
       }
