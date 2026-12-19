@@ -99,6 +99,13 @@ export const DraftingView: React.FC<DraftingViewProps> = ({
       (t.status === 'queued' || t.status === 'running' || t.status === 'continuing')
   );
 
+  const liveReviewTask = tasks.find(
+    (t) =>
+      t.type === 'draft_review' &&
+      t.caseId === activeCase.id &&
+      (t.status === 'queued' || t.status === 'running' || t.status === 'continuing')
+  );
+
   // Apply completed OCR for free drafting path
   useEffect(() => {
     const completedOcr = tasks.find(
@@ -170,6 +177,39 @@ export const DraftingView: React.FC<DraftingViewProps> = ({
           kind: 'drafting',
           title: `صياغة قانونية (${workType || 'مستند قضائي'})`,
           summarySnippet: draftText.slice(0, 220),
+        },
+      ],
+    }));
+  }, [tasks, activeCase.id, onUpdateCase]);
+
+  useEffect(() => {
+    const completedReview = tasks
+      .filter((t) =>
+        t.type === 'draft_review' &&
+        t.caseId === activeCase.id &&
+        t.status === 'completed' &&
+        !appliedTaskIdsRef.current.has(t.id)
+      )
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .pop();
+    if (!completedReview) return;
+    appliedTaskIdsRef.current.add(completedReview.id);
+    const recommendation = String(completedReview.result?.recommendation || '');
+    const reviewReport = String(completedReview.result?.reviewReport || recommendation);
+    const reviewedDraft = String(completedReview.result?.reviewedDraft || '');
+    onUpdateCase((prev) => ({
+      ...prev,
+      draftReviewRecommendation: recommendation,
+      draftReviewReport: reviewReport,
+      draftReviewedText: reviewedDraft,
+      history: [
+        ...prev.history,
+        {
+          id: `h_${completedReview.id}`,
+          timestamp: completedReview.updatedAt || new Date().toISOString(),
+          kind: 'draft_review',
+          title: 'مراجعة وتحسين المسودة القانونية',
+          summarySnippet: (recommendation || reviewReport).slice(0, 220),
         },
       ],
     }));
@@ -332,6 +372,33 @@ export const DraftingView: React.FC<DraftingViewProps> = ({
     }
   };
 
+  const handleReviewDraft = async () => {
+    if (!activeCase.draftText.trim()) {
+      setError('لا توجد مسودة محفوظة لمراجعتها.');
+      return;
+    }
+    setError(null);
+    try {
+      const task = await startTask({
+        type: 'draft_review',
+        title: `مراجعة المسودة القانونية: ${activeCase.name}`,
+        caseId: activeCase.id,
+        payload: {
+          draftText: activeCase.draftText,
+          workType: activeCase.draftWorkType || activeCase.refutationWorkType || 'مستند قانوني',
+          facts: activeCase.facts,
+          requests: activeCase.requests,
+          caseContext: activeCase.summaryReport || activeCase.refutationAnalysis || '',
+          styleProfile: vaultProfile?.styleSummary || '',
+          enhancementType: 'auditCheck',
+        },
+      });
+      if (task.status === 'failed') setError(task.error || 'تعذرت مراجعة المسودة.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر بدء مراجعة المسودة.');
+    }
+  };
+
   const isOcrBusy =
     uploading ||
     (liveOcrTask &&
@@ -344,6 +411,12 @@ export const DraftingView: React.FC<DraftingViewProps> = ({
     (liveDraftTask.status === 'queued' ||
       liveDraftTask.status === 'running' ||
       liveDraftTask.status === 'continuing');
+
+  const isReviewBusy =
+    liveReviewTask &&
+    (liveReviewTask.status === 'queued' ||
+      liveReviewTask.status === 'running' ||
+      liveReviewTask.status === 'continuing');
 
   return (
     <div className="space-y-6">
@@ -658,6 +731,15 @@ export const DraftingView: React.FC<DraftingViewProps> = ({
               <FileEdit className="w-4 h-4" />
               <span>نقل إلى محرر المستندات</span>
             </button>
+            <button
+              type="button"
+              disabled={Boolean(isReviewBusy || isDraftBusy)}
+              onClick={() => void handleReviewDraft()}
+              className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-lg border border-[#0F2942] bg-white px-4 py-2.5 text-sm font-semibold text-[#0F2942] hover:bg-[#F1F5F9] disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              {isReviewBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+              <span>{isReviewBusy ? 'جاري المراجعة...' : 'مراجعة وتحسين المسودة'}</span>
+            </button>
           </div>
 
           <div className="font-legal text-[17px] text-[#0F172A] leading-loose whitespace-pre-wrap bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg p-5">
@@ -667,6 +749,55 @@ export const DraftingView: React.FC<DraftingViewProps> = ({
             factAudit={activeCase.draftFactAudit}
             qualityIssues={activeCase.draftQualityIssues}
           />
+        </div>
+      )}
+
+      {isReviewBusy && liveReviewTask?.partialText && (
+        <div className="bg-white border border-[#CBD5E1] rounded-xl p-4 sm:p-5">
+          <div className="text-xs text-[#64748B] mb-2">جاري التدقيق القانوني للمسودة في الخلفية وحفظ التقدم تلقائياً...</div>
+          <div className="text-sm text-[#334155] whitespace-pre-wrap leading-relaxed max-h-[240px] overflow-y-auto">{liveReviewTask.partialText}</div>
+        </div>
+      )}
+
+      {activeCase.draftReviewReport && (
+        <div className="bg-white border border-[#E2E8F0] rounded-xl p-5 sm:p-6 space-y-4">
+          <div>
+            <div className="text-xs text-[#64748B]">مراجعة مستقلة للمسودة</div>
+            <h3 className="text-base font-bold text-[#0F2942] mt-1">نتيجة التدقيق والتوصية</h3>
+          </div>
+          <div className="text-sm text-[#0F172A] leading-7 whitespace-pre-wrap">
+            {activeCase.draftReviewReport}
+          </div>
+          {activeCase.draftReviewedText && (
+            <>
+              <details className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                <summary className="cursor-pointer text-sm font-semibold text-[#0F2942]">عرض النسخة القانونية المنقحة</summary>
+                <div className="mt-3 font-legal text-[16px] text-[#0F172A] leading-loose whitespace-pre-wrap">{activeCase.draftReviewedText}</div>
+              </details>
+              {activeCase.draftReviewedText !== activeCase.draftText && (
+                <button
+                  type="button"
+                  onClick={() => onUpdateCase((prev) => ({
+                    ...prev,
+                    draftText: activeCase.draftReviewedText || prev.draftText,
+                    history: [
+                      ...prev.history,
+                      {
+                        id: `h_${Date.now()}`,
+                        timestamp: new Date().toISOString(),
+                        kind: 'draft_review',
+                        title: 'اعتماد النسخة المنقحة من مراجعة المسودة',
+                        summarySnippet: (activeCase.draftReviewRecommendation || 'تم اعتماد النسخة المنقحة').slice(0, 220),
+                      },
+                    ],
+                  }))}
+                  className="min-h-[44px] rounded-lg bg-[#0F2942] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#173A5E] transition-colors cursor-pointer"
+                >
+                  اعتماد النسخة المنقحة واستبدال المسودة الحالية
+                </button>
+              )}
+            </>
+          )}
         </div>
       )}
 
