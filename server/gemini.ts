@@ -1,4 +1,4 @@
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import {
   getExecutionConfig,
   getGeneralKeys,
@@ -193,7 +193,7 @@ async function runWithKeyAndModelPool(params: {
           contents,
           config: {
             systemInstruction: params.systemInstruction,
-            thinkingConfig: { thinkingLevel: 'low' },
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           },
         });
 
@@ -467,7 +467,7 @@ async function testGeminiRequest(
     const stream = await ai.models.generateContentStream({
       model,
       contents,
-      config: { thinkingConfig: { thinkingLevel: 'low' } },
+      config: { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } },
     });
 
     let receivedText = false;
