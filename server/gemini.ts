@@ -39,6 +39,43 @@ function createClient(apiKey: string, timeoutMs = 18000) {
   });
 }
 
+type GeminiInputPart = { type?: string; text?: string; mime_type?: string; data?: string };
+
+function normalizeGeminiContents(input: unknown) {
+  if (typeof input === 'string') {
+    return [{ role: 'user' as const, parts: [{ text: input }] }];
+  }
+  if (Array.isArray(input)) {
+    return [{
+      role: 'user' as const,
+      parts: (input as GeminiInputPart[]).map((part) =>
+        part.type === 'image'
+          ? { inlineData: { mimeType: part.mime_type || 'image/jpeg', data: part.data || '' } }
+          : { text: part.text || '' }
+      ),
+    }];
+  }
+  return [{ role: 'user' as const, parts: [{ text: String(input ?? '') }] }];
+}
+
+/** The single supported Gemini transport used by generation, OCR and diagnostics. */
+async function createGeminiStream(
+  ai: GoogleGenAI,
+  model: string,
+  input: unknown,
+  systemInstruction?: string,
+  maxOutputTokens?: number,
+) {
+  return ai.models.generateContentStream({
+    model,
+    contents: normalizeGeminiContents(input),
+    config: {
+      ...(systemInstruction ? { systemInstruction } : {}),
+      ...(maxOutputTokens ? { maxOutputTokens } : {}),
+    },
+  });
+}
+
 function isQuotaExhausted(err: unknown): boolean {
   const value = err as {
     status?: number;
@@ -175,40 +212,20 @@ async function runWithKeyAndModelPool(params: {
       });
 
       try {
-        const rawInput = params.input as
-          | string
-          | Array<{ type?: string; text?: string; mime_type?: string; data?: string }>;
-        const contents = typeof rawInput === 'string'
-          ? [{ role: 'user' as const, parts: [{ text: rawInput }] }]
-          : [{
-              role: 'user' as const,
-              parts: rawInput.map((part) =>
-                part.type === 'image'
-                  ? { inlineData: { mimeType: part.mime_type || 'image/jpeg', data: part.data || '' } }
-                  : { text: part.text || '' }
-              ),
-            }];
-        const stream = await ai.models.generateContentStream({
-          model,
-          contents,
-          config: { systemInstruction: params.systemInstruction },
-        });
+        const stream = await createGeminiStream(ai, model, params.input, params.systemInstruction);
 
         console.info('[GEMINI_STREAM_OPEN]', {
           requestTag,
           elapsedMs: Date.now() - requestStartedAt,
         });
 
-        for await (const event of stream) {
+        for await (const chunk of stream) {
           if (params.abortSignal?.aborted) {
             throw new Error('تم إيقاف المهمة بواسطة المستخدم');
           }
-          if (
-            event.event_type === 'step.delta' &&
-            event.delta.type === 'text' &&
-            event.delta.text
-          ) {
-            accumulated += event.delta.text;
+          const chunkText = typeof chunk?.text === 'string' ? chunk.text : '';
+          if (chunkText) {
+            accumulated += chunkText;
             if (!firstTextLogged) {
               firstTextLogged = true;
               console.info('[GEMINI_FIRST_TEXT]', {
@@ -453,81 +470,36 @@ async function testGeminiRequest(
   pool: 'general' | 'vision',
   onStage: (stage: GeminiDiagnosticStage) => void,
 ): Promise<void> {
+  const ai = createClient(apiKey, 12_000);
   const input = pool === 'general'
-    ? {
-        contents: [{ role: 'user', parts: [{ text: 'Reply with exactly: OK' }] }],
-        generationConfig: { maxOutputTokens: 8 },
-      }
-    : {
-        contents: [{
-          role: 'user',
-          parts: [
-            {
-              inlineData: {
-                mimeType: 'image/png',
-                data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADUlEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
-              },
-            },
-            { text: 'Connection test only. Reply OK.' },
-          ],
-        }],
-        generationConfig: { maxOutputTokens: 8 },
-      };
+    ? 'Reply with exactly: OK'
+    : [
+        {
+          type: 'image',
+          mime_type: 'image/png',
+          data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADUlEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
+        },
+        { type: 'text', text: 'Connection test only. Reply OK.' },
+      ];
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 12_000);
   onStage('request_started');
   try {
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
-        body: JSON.stringify(input),
-        signal: controller.signal,
-      },
-    );
+    const stream = await createGeminiStream(ai, model, input, undefined, 8);
     onStage('response_received');
-
-    const raw = await response.text();
-    let data: any = {};
-    try {
-      data = raw ? JSON.parse(raw) : {};
-    } catch {
-      data = {};
+    let receivedText = '';
+    for await (const chunk of stream) {
+      const chunkText = typeof chunk?.text === 'string' ? chunk.text : '';
+      if (chunkText) {
+        receivedText += chunkText;
+        onStage('text_received');
+        break;
+      }
     }
-
-    if (!response.ok) {
-      const providerMessage = String(data?.error?.message || raw || response.statusText || 'Provider request failed')
-        .replace(/AIza[\w-]{20,}/g, '[مخفي]')
-        .replace(/\bAQ[\w-]{20,}\b/g, '[مخفي]')
-        .slice(0, 180);
-      const error = new Error(providerMessage) as Error & { status?: number; statusCode?: number };
-      error.status = response.status;
-      error.statusCode = response.status;
-      throw error;
+    if (!receivedText.trim()) {
+      throw new Error('تم الاتصال بخدمة Gemini لكن لم يصل نص مولّد من النموذج');
     }
-
-    const responseText = Array.isArray(data?.candidates?.[0]?.content?.parts)
-      ? data.candidates[0].content.parts
-          .map((part: any) => typeof part?.text === 'string' ? part.text : '')
-          .join('')
-          .trim()
-      : '';
-    if (!responseText) {
-      throw new Error('وصل رد HTTP ناجح من Google لكن لم يصل نص مولّد من النموذج');
-    }
-    onStage('text_received');
   } catch (err) {
-    if (controller.signal.aborted) {
-      throw new Error('انتهت مهلة انتظار رد Gemini بعد 12 ثانية');
-    }
     throw err;
-  } finally {
-    clearTimeout(timeoutId);
   }
 }
 
