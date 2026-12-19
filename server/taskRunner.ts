@@ -752,7 +752,7 @@ export async function executeTaskNextStep(
         try {
           const cleanJson = res.text
             .replace(/^```(?:json)?\s*/i, '')
-            .replace(/\\s*```$/, '')
+            .replace(/\s*```$/, '')
             .trim();
           editData = JSON.parse(cleanJson);
         } catch {
