@@ -30,7 +30,7 @@ function createClient(apiKey: string, timeoutMs = 30000) {
     // Bound every upstream request so a stalled Google response cannot consume
     // the entire Vercel function lifetime.
     httpOptions: {
-      headers: { 'User-Agent': 'amin-legal-assistant' },
+      headers: { 'User-Agent': 'aistudio-build' },
       timeout: timeoutMs,
       // The SDK defaults to five HTTP attempts. This app already rotates keys/models;
       // hidden SDK retries can multiply latency until Vercel kills the function.
